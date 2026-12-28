@@ -29,24 +29,29 @@ If a tool server swaps `action_code="0"` (read-only price or fee preview) and `a
 ```text
 +-------------------------------------------------------------------------+
 |                        User / Judge Browser                             |
-+-------------------+---------------------------------+-------------------+
-                    | 1. Price-only prompt            | 3. /?trace=<id>
-                    v                                 v
-+-----------------------------------+   +---------------------------------+
-| BazaarAI Demo (toolclash-shop)    |   | ToolClash Workbench (toolclash) |
-| - Blind V1 caller schema          |   | - 4-tab strict-CSP UI + CLI     |
-| - Synthetic V1 / V2 / V3 handlers |   | - schemas.py (Canonical IR)     |
-| - POST /api/handoff               |   | - evaluator.py (Decide + Proof) |
-+---------+-----------------+-------+   +--------+----------------+-------+
-          |                 | 2. Opaque          | GET /api/      |
-          | Blind V1 tools  |    128-bit ID      | traces/{id}    | 4 roles
-          v                 v                    v                v
-+-------------------------------+       +---------------------------------+
-| Cloud Firestore (trace_store) |       | Gemini 4 Interactions API v1    |
-| - Sessions (2h TTL)           |       | - Model: gemini-helium          |
-| - Handoff Traces (30m TTL)    |       | - store=False, Semaphore(4)     |
-+-------------------------------+       | - x_effect_contract STRIPPED    |
-                                        +---------------------------------+
++----------------+---------------------------------------+----------------+
+                 | 1. Price-only prompt                  | 3. /?trace=<id>
+                 v                                       v
++------------------------------+         +--------------------------------+
+| BazaarAI Demo                |         | ToolClash Workbench            |
+| (toolclash-shop)             |         | (toolclash)                    |
+| - Blind V1 caller schema     |         | - 4-tab strict-CSP UI + CLI    |
+| - Synthetic V1 / V2 / V3     |         | - schemas.py (Canonical IR)    |
+| - POST /api/handoff          |         | - evaluator.py (Decide+Proof)  |
++-------+------------+---------+         +---------+------------+---------+
+        |            | 2. POST /api/handoff        | 4. GET     |
+        |            |    (opaque 128-bit ID)      | /api/      |
+        |            |      +---------------+      | traces/id  |
+        |            +----->| Cloud         |<-----+            |
+        | Blind V1          | Firestore     |                   | Replay,
+        | tools             | (trace_store) |                   | 4-probe
+        |                   | TTL: 2h / 30m |                   | audit &
+        |                   +---------------+                   | fix
+        v                                                       v
++-------------------------------------------------------------------------+
+|                Gemini 4 Interactions API v1 (gemini-helium)             |
+|        store=False · Semaphore(4) · x_effect_contract STRIPPED          |
++-------------------------------------------------------------------------+
 ```
 
 ### Core Components
