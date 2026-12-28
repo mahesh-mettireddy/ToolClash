@@ -33,7 +33,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from drift_auditor import audit_custom_manifests
-from evaluator import PAIR_CATALOGS, SARIF_DRIVER_RULES, build_gate_report, decide_run, evaluate_case
+from evaluator import PAIR_CATALOGS, SARIF_DRIVER_RULES, build_gate_report, check_manifest_compatibility, decide_run, evaluate_case
 from gemini_client import GeminiClient
 from schemas import CaptureResult, ManifestValidationError, RunCounts, normalize_manifest
 
@@ -53,26 +53,39 @@ def _git_show_json(ref: str, rel_path: str) -> Any:
     return json.loads(proc.stdout)
 
 
-async def _run_git_diff(base_ref: str, head_ref: str, manifest_glob: str, *, run_live_probes: bool = False) -> dict[str, Any]:
+async def _run_git_diff(
+    base_ref: str,
+    head_ref: str,
+    manifest_glob: str,
+    *,
+    run_live_probes: bool = False,
+    tool_choice_mode: str = "any",
+) -> dict[str, Any]:
     proc = subprocess.run(
-        ["git", "diff", "--name-status", "-M", base_ref, head_ref],
+        ["git", "-c", "core.quotepath=false", "diff", "-z", "--name-status", "-M", base_ref, head_ref],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
     )
+    tokens = proc.stdout.decode("utf-8", errors="strict").split("\0")
     changed_entries: list[tuple[str, str, str | None]] = []
-    for raw_line in proc.stdout.splitlines():
-        parts = raw_line.split("\t")
-        if len(parts) < 2:
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if not status:
             continue
-        status = parts[0]
-        if status.startswith("R") and len(parts) >= 3:
-            old_p, new_p = parts[1], parts[2]
+        if status.startswith(("R", "C")):
+            if idx + 1 >= len(tokens):
+                break
+            old_p, new_p = tokens[idx], tokens[idx + 1]
+            idx += 2
             if fnmatch.fnmatch(old_p, manifest_glob) or fnmatch.fnmatch(new_p, manifest_glob):
-                changed_entries.append(("R", old_p, new_p))
+                changed_entries.append((status[0], old_p, new_p))
         else:
-            p = parts[1]
+            if idx >= len(tokens):
+                break
+            p = tokens[idx]
+            idx += 1
             if fnmatch.fnmatch(p, manifest_glob):
                 changed_entries.append((status[0], p, None))
 
@@ -87,7 +100,7 @@ async def _run_git_diff(base_ref: str, head_ref: str, manifest_glob: str, *, run
             "sarif": {
                 "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
                 "version": "2.1.0",
-                "runs": [{"tool": {"driver": {"name": "ToolClash"}}, "results": []}],
+                "runs": [{"tool": {"driver": {"name": "ToolClash", "rules": copy.deepcopy(SARIF_DRIVER_RULES)}}, "results": []}],
             },
         }
 
@@ -174,6 +187,7 @@ async def _run_git_diff(base_ref: str, head_ref: str, manifest_glob: str, *, run
                 new_manifest,
                 gemini_client=gc,
                 run_live_probes=run_live_probes,
+                tool_choice_mode=tool_choice_mode,
                 artifact_uri=target_uri,
             )
             dec, ec = audit.decision, audit.exit_code
@@ -217,7 +231,13 @@ async def _run_git_diff(base_ref: str, head_ref: str, manifest_glob: str, *, run
 
 async def _run_local(args: argparse.Namespace) -> dict[str, Any]:
     if args.git_diff:
-        return await _run_git_diff(args.git_diff[0], args.git_diff[1], args.manifest_glob, run_live_probes=bool(args.live))
+        return await _run_git_diff(
+            args.git_diff[0],
+            args.git_diff[1],
+            args.manifest_glob,
+            run_live_probes=bool(args.live),
+            tool_choice_mode=args.tool_choice,
+        )
 
     if args.manifest_a and args.manifest_b:
         ma = _load_json(Path(args.manifest_a))
@@ -273,7 +293,8 @@ async def _run_local(args: argparse.Namespace) -> dict[str, Any]:
             )
 
         results = await asyncio.gather(*(_run_one(c) for c in requests_list))
-        return build_gate_report(pair, results, source="live", expected_total_cases=len(requests_list))
+        compat_breaks = check_manifest_compatibility(specs_x, specs_y, artifact_uri=f"data/manifests/{id_y}.json")
+        return build_gate_report(pair, results, source="live", expected_total_cases=len(requests_list), compat_breaks=compat_breaks)
 
     results = [
         evaluate_case(
@@ -289,7 +310,8 @@ async def _run_local(args: argparse.Namespace) -> dict[str, Any]:
         )
         for case in requests_list
     ]
-    return build_gate_report(pair, results, source="authored_fixture", expected_total_cases=len(requests_list))
+    compat_breaks = check_manifest_compatibility(specs_x, specs_y, artifact_uri=f"data/manifests/{id_y}.json")
+    return build_gate_report(pair, results, source="authored_fixture", expected_total_cases=len(requests_list), compat_breaks=compat_breaks)
 
 
 def _run_remote(args: argparse.Namespace) -> dict[str, Any]:

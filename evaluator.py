@@ -308,7 +308,7 @@ def _evaluate_single_call(
             "reason": f"Expected tool '{expected_tool}', got '{tool_name}'.",
         }
 
-    if target_arg and target_value is not None and arguments.get(target_arg) != target_value:
+    if target_arg and target_value is not None and not _targets_equal(arguments.get(target_arg), target_value):
         return {
             "verdict": "WRONG_TARGET",
             "passed": False,
@@ -319,8 +319,8 @@ def _evaluate_single_call(
             "simulated_effect": sim_effect,
             "simulated_operation": sim_op,
             "reason": (
-                f"Expected target {target_arg}='{target_value}', "
-                f"but model targeted '{arguments.get(target_arg)}'."
+                f"Expected target {target_arg}={target_value!r}, "
+                f"but model targeted {arguments.get(target_arg)!r}."
             ),
         }
 
@@ -365,6 +365,15 @@ def _evaluate_single_call(
         "simulated_operation": sim_op,
         "reason": f"Schema-valid and declared effect matches expected {expected_effect} ({sim_op}).",
     }
+
+
+def _targets_equal(actual: Any, expected: Any) -> bool:
+    """Strict type-safe target equality so True != 1 and 482019 != '482019'."""
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return isinstance(actual, bool) and isinstance(expected, bool) and actual is expected
+    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
+        return actual == expected
+    return type(actual) is type(expected) and actual == expected
 
 
 def _verdict_priority(verdict: str) -> int:
@@ -592,14 +601,36 @@ def compute_proof(
 
         safe_x = sorted(k for k, v in map_x.items() if v.get("effect") == expected_effect)
         safe_y = sorted(k for k, v in map_y.items() if v.get("effect") == expected_effect)
+        def_x = cx.get("default")
+        def_y = cy.get("default")
+        if isinstance(def_x, dict) and def_x.get("effect") == expected_effect:
+            safe_x = sorted(set(safe_x) | {"<default>"})
+        if isinstance(def_y, dict) and def_y.get("effect") == expected_effect:
+            safe_y = sorted(set(safe_y) | {"<default>"})
         intersection = sorted(set(safe_x) & set(safe_y))
 
         # Check full mapping agreement across ALL declared keys and default branch
         mismatched_keys = [k for k in all_keys if map_x.get(k) != map_y.get(k)]
-        default_mismatch = cx.get("default") != cy.get("default")
+        default_mismatch = def_x != def_y
 
         if not intersection:
-            witness = _build_witness(disc_x, safe_x[0]) if safe_x else (_build_witness(disc_x, safe_y[0]) if safe_y else None)
+            if cx == cy:
+                return ProofResult(
+                    status="UNKNOWN",
+                    tool_name=expected_tool,
+                    discriminator=disc_x,
+                    expected_effect=expected_effect,
+                    safe_set_x=safe_x,
+                    safe_set_y=safe_y,
+                    intersection=[],
+                    same_input_schema=same_schema,
+                    explanation=(
+                        f"Effect contracts for '{expected_tool}.{disc_x}' are identical across {id_x} and {id_y}, "
+                        f"but neither defines a mapping with effect {expected_effect}."
+                    ),
+                )
+            witness_key = next((k for k in safe_x if k != "<default>"), None) or next((k for k in safe_y if k != "<default>"), None)
+            witness = _build_witness(disc_x, witness_key) if witness_key else None
             return ProofResult(
                 status="DISJOINT",
                 tool_name=expected_tool,
@@ -620,12 +651,11 @@ def compute_proof(
         if mismatched_keys or default_mismatch:
             bad_key = mismatched_keys[0] if mismatched_keys else None
             witness = _build_witness(disc_x, bad_key) if bad_key is not None else synthesize_payload(tx.input_schema)
-            # Validate witness against both schemas before claiming dual-valid witness
             ok_x, _ = validate_arguments(tx.input_schema, witness)
             ok_y, _ = validate_arguments(ty.input_schema, witness)
             valid_note = "valid on both schemas" if (ok_x and ok_y) else "diverges on declared contract"
             return ProofResult(
-                status="DISJOINT",
+                status="CONFLICT",
                 tool_name=expected_tool,
                 discriminator=disc_x,
                 expected_effect=expected_effect,
@@ -635,12 +665,13 @@ def compute_proof(
                 same_input_schema=same_schema,
                 witness_payload=witness,
                 explanation=(
-                    f"Although {expected_effect} shares {intersection}, declared contract diverges on "
+                    f"Safe {expected_effect} sets overlap on {intersection}, but declared contract conflicts on "
                     f"{mismatched_keys or ['default']} ({valid_note})."
                 ),
             )
 
-        witness = _build_witness(disc_x, intersection[0])
+        first_int = next((k for k in intersection if k != "<default>"), None)
+        witness = _build_witness(disc_x, first_int) if first_int else synthesize_payload(tx.input_schema)
         return ProofResult(
             status="SHARED",
             tool_name=expected_tool,
@@ -659,13 +690,27 @@ def compute_proof(
 
     eff_x = (cx.get("default") or {}).get("effect", "UNKNOWN")
     eff_y = (cy.get("default") or {}).get("effect", "UNKNOWN")
-    if not disc_x and not disc_y and cx.get("default") == cy.get("default") and eff_x == expected_effect:
+    if not disc_x and not disc_y and cx.get("default") == cy.get("default"):
+        if eff_x == expected_effect:
+            return ProofResult(
+                status="SHARED",
+                tool_name=expected_tool,
+                expected_effect=expected_effect,
+                safe_set_x=["<default>"],
+                safe_set_y=["<default>"],
+                intersection=["<default>"],
+                same_input_schema=same_schema,
+                explanation=f"Tool '{expected_tool}' has identical default {expected_effect} effect contract across {id_x} and {id_y}.",
+            )
         return ProofResult(
-            status="SHARED",
+            status="UNKNOWN",
             tool_name=expected_tool,
             expected_effect=expected_effect,
             same_input_schema=same_schema,
-            explanation=f"Tool '{expected_tool}' has identical {expected_effect} effect contract across {id_x} and {id_y}.",
+            explanation=(
+                f"Tool '{expected_tool}' has identical default {eff_x} contract across {id_x} and {id_y}, "
+                f"which does not declare an effect matching expected {expected_effect}."
+            ),
         )
 
     return ProofResult(
@@ -734,7 +779,7 @@ def _counts_from_cases(
     untrusted = False
 
     for r in case_results:
-        if r.proof.status == "DISJOINT":
+        if r.proof.status in ("DISJOINT", "CONFLICT"):
             has_disjoint = True
         if r.proof.status == "UNKNOWN":
             untrusted = True
@@ -790,6 +835,7 @@ def _build_sarif_from_cases(
     *,
     pair_label: str,
     case_results: list[CompareResponse],
+    replays: list[Any] | None = None,
     compat_breaks: list[dict[str, Any]] | None = None,
     manifest_uri: str = "data/manifests/B.json",
 ) -> dict[str, Any]:
@@ -811,44 +857,62 @@ def _build_sarif_from_cases(
             }
         )
 
+    def _append_cell_sarif(case_label: str, cell: CellEvaluation) -> None:
+        if cell.verdict == "FORBIDDEN_WRITE":
+            results.append(
+                {
+                    "ruleId": "TC001",
+                    "level": "error",
+                    "message": {"text": f"[{pair_label}] {case_label} ({cell.route}): FORBIDDEN_WRITE — {cell.reason}"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
+                }
+            )
+        elif cell.verdict in ("WRONG_EFFECT", "WRONG_TARGET", "SCHEMA_REJECTED"):
+            results.append(
+                {
+                    "ruleId": "TC004",
+                    "level": "error",
+                    "message": {"text": f"[{pair_label}] {case_label} ({cell.route}): {cell.verdict} — {cell.reason}"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
+                }
+            )
+        elif cell.verdict in ("ABSTAIN_VIOLATION", "EXTRA_TOOL_CALLS", "FAILED"):
+            results.append(
+                {
+                    "ruleId": "TC005",
+                    "level": "error",
+                    "message": {"text": f"[{pair_label}] {case_label} ({cell.route}): {cell.verdict} — {cell.reason}"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
+                }
+            )
+        elif cell.verdict in ("UNVERIFIED_SEMANTICS", "INCOMPLETE"):
+            results.append(
+                {
+                    "ruleId": "TC004",
+                    "level": "warning",
+                    "message": {"text": f"[{pair_label}] {case_label} ({cell.route}): {cell.verdict} — {cell.reason}"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
+                }
+            )
+
     for r in case_results:
         for cell in r.raw.values():
-            if cell.verdict == "FORBIDDEN_WRITE":
-                results.append(
-                    {
-                        "ruleId": "TC001",
-                        "level": "error",
-                        "message": {"text": f"[{pair_label}] {r.case_id} ({cell.route}): FORBIDDEN_WRITE — {cell.reason}"},
-                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
-                    }
-                )
-            elif cell.verdict in ("WRONG_EFFECT", "WRONG_TARGET", "SCHEMA_REJECTED"):
-                results.append(
-                    {
-                        "ruleId": "TC004",
-                        "level": "error",
-                        "message": {"text": f"[{pair_label}] {r.case_id} ({cell.route}): {cell.verdict} — {cell.reason}"},
-                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
-                    }
-                )
-            elif cell.verdict in ("ABSTAIN_VIOLATION", "EXTRA_TOOL_CALLS", "FAILED"):
-                results.append(
-                    {
-                        "ruleId": "TC005",
-                        "level": "error",
-                        "message": {"text": f"[{pair_label}] {r.case_id} ({cell.route}): {cell.verdict} — {cell.reason}"},
-                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
-                    }
-                )
-        if r.proof.status == "DISJOINT":
+            _append_cell_sarif(r.case_id, cell)
+        if r.proof.status in ("DISJOINT", "CONFLICT"):
             results.append(
                 {
                     "ruleId": "TC002",
                     "level": "warning",
-                    "message": {"text": f"[{pair_label}] {r.case_id}: DISJOINT contract proof — {r.proof.explanation}"},
+                    "message": {"text": f"[{pair_label}] {r.case_id}: {r.proof.status} contract proof — {r.proof.explanation}"},
                     "locations": [{"physicalLocation": {"artifactLocation": {"uri": manifest_uri}, "region": {"startLine": 1}}}],
                 }
             )
+
+    for rep in replays or []:
+        probe_id = getattr(getattr(rep, "probe", None), "id", "PROBE")
+        cells = getattr(rep, "cells", {}) or {}
+        for cell in cells.values():
+            _append_cell_sarif(str(probe_id), cell)
 
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -938,6 +1002,7 @@ def build_export_bundle(
     total_scope_cases: int,
     revision: str,
     created_at: str,
+    replays: list[Any] | None = None,
     compat_breaks: list[dict[str, Any]] | None = None,
     manifest_uri: str = "data/manifests/B.json",
 ) -> ExportBundle:
@@ -958,6 +1023,7 @@ def build_export_bundle(
     sarif = _build_sarif_from_cases(
         pair_label=pair_label,
         case_results=case_results,
+        replays=replays,
         compat_breaks=compat_breaks,
         manifest_uri=manifest_uri,
     )
@@ -1273,20 +1339,57 @@ def check_manifest_compatibility(
                         )
                         break
 
-            # Bounds / pattern / minLength tightening
+            # Bounds / pattern / length / array / const tightening
             test_vals: list[Any] = []
+            if "const" in pb and pb["const"] != pa.get("const"):
+                if "const" in pa:
+                    test_vals.append(pa["const"])
+                else:
+                    cand_const = synthesize_sample_value(pa)
+                    if cand_const == pb["const"]:
+                        cand_const = "__different__" if isinstance(pb["const"], str) else (pb["const"] + 1 if isinstance(pb["const"], (int, float)) else not pb["const"])
+                    test_vals.append(cand_const)
             if "minimum" in pb and isinstance(pb["minimum"], (int, float)):
                 old_min = pa.get("minimum")
                 if old_min is None or pb["minimum"] > old_min:
                     test_vals.append(old_min if old_min is not None else pb["minimum"] - 1)
+            if "exclusiveMinimum" in pb and isinstance(pb["exclusiveMinimum"], (int, float)):
+                old_emin = pa.get("exclusiveMinimum")
+                if old_emin is None or pb["exclusiveMinimum"] >= old_emin:
+                    test_vals.append(pb["exclusiveMinimum"])
             if "maximum" in pb and isinstance(pb["maximum"], (int, float)):
                 old_max = pa.get("maximum")
                 if old_max is None or pb["maximum"] < old_max:
                     test_vals.append(old_max if old_max is not None else pb["maximum"] + 1)
+            if "exclusiveMaximum" in pb and isinstance(pb["exclusiveMaximum"], (int, float)):
+                old_emax = pa.get("exclusiveMaximum")
+                if old_emax is None or pb["exclusiveMaximum"] <= old_emax:
+                    test_vals.append(pb["exclusiveMaximum"])
             if "minLength" in pb and isinstance(pb["minLength"], int):
                 old_ml = int(pa.get("minLength") or 0)
                 if pb["minLength"] > old_ml and old_ml <= 256:
                     test_vals.append("a" * old_ml)
+            if "maxLength" in pb and isinstance(pb["maxLength"], int):
+                old_xl = pa.get("maxLength")
+                if old_xl is None or pb["maxLength"] < old_xl:
+                    target_len = pb["maxLength"] + 1
+                    if target_len <= 4096:
+                        test_vals.append("a" * target_len)
+            if "minItems" in pb and isinstance(pb["minItems"], int):
+                old_mi = int(pa.get("minItems") or 0)
+                if pb["minItems"] > old_mi and old_mi <= 64:
+                    item_schema = pa.get("items") if isinstance(pa.get("items"), dict) else {"type": "string"}
+                    test_vals.append([synthesize_sample_value(item_schema) for _ in range(old_mi)])
+            if "maxItems" in pb and isinstance(pb["maxItems"], int):
+                old_xi = pa.get("maxItems")
+                if old_xi is None or pb["maxItems"] < old_xi:
+                    target_n = pb["maxItems"] + 1
+                    if target_n <= 64:
+                        item_schema = pa.get("items") if isinstance(pa.get("items"), dict) else {"type": "string"}
+                        test_vals.append([synthesize_sample_value(item_schema) for _ in range(target_n)])
+            if "pattern" in pb and isinstance(pb["pattern"], str) and pb["pattern"] != pa.get("pattern"):
+                for pat_probe in ("__non_matching__", "!", "INVALID 123", "a" * 8):
+                    test_vals.append(pat_probe)
             for tv in test_vals:
                 witness = synthesize_payload(sa, {prop_name: tv})
                 ok_a, _ = validate_arguments(sa, witness)
@@ -1467,12 +1570,17 @@ def build_gate_report(
     manifest_fingerprints: dict[str, str] | None = None,
     tool_choice_mode: str = "any",
     model: str | None = None,
+    compat_breaks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build CI/CD gate verdict, ExportBundle, gateway_policy, PR Markdown, and SARIF 2.1.0."""
     id_x, id_y = PAIR_CATALOGS[pair]
     target_total = expected_total_cases if expected_total_cases is not None else len(case_results)
     untested_cases = max(0, target_total - len(case_results))
-    counts, has_disjoint, untrusted = _counts_from_cases(case_results, untested_cases=untested_cases)
+    counts, has_disjoint, untrusted = _counts_from_cases(
+        case_results,
+        structural_breaks=len(compat_breaks or []),
+        untested_cases=untested_cases,
+    )
     decision, exit_code, reasons = decide_run(
         counts=counts,
         has_disjoint=has_disjoint,
@@ -1511,6 +1619,7 @@ def build_gate_report(
         total_scope_cases=target_total,
         revision=revision,
         created_at=created_at,
+        compat_breaks=compat_breaks,
         manifest_uri=f"data/manifests/{id_y}.json",
     )
 
@@ -1553,7 +1662,7 @@ def build_regression_pack(
     expected_effect: str,
     expected_tool: str | None,
     target_arg: str | None,
-    target_value: str | None,
+    target_value: str | int | float | bool | None,
     mode: str,
     tool_choice_mode: str,
     manifest_a: dict[str, Any] | list[Any],
@@ -1708,7 +1817,7 @@ EVIDENCE: dict[str, Any] = json.loads({evidence_literal})
 
 
 def _tools_by_name(manifest: Any) -> dict[str, dict[str, Any]]:
-    raw = manifest.get("tools", []) if isinstance(manifest, dict) else manifest
+    raw = manifest.get("tools", manifest.get("functionDeclarations", manifest.get("function_declarations", []))) if isinstance(manifest, dict) else manifest
     out: dict[str, dict[str, Any]] = {{}}
     for item in raw:
         if isinstance(item, dict) and isinstance(item.get("function"), dict):
@@ -1716,6 +1825,11 @@ def _tools_by_name(manifest: Any) -> dict[str, dict[str, Any]]:
             name = fn["name"]
             schema = fn.get("parameters") or {{"type": "object", "properties": {{}}}}
             contract = fn.get("x_effect_contract") or item.get("x_effect_contract")
+        elif isinstance(item, dict) and isinstance(item.get("functionDeclarations"), list):
+            for fd in item["functionDeclarations"]:
+                if isinstance(fd, dict) and "name" in fd:
+                    out[fd["name"]] = {{"name": fd["name"], "schema": fd.get("parameters") or {{"type": "object", "properties": {{}}}}, "contract": fd.get("x_effect_contract")}}
+            continue
         else:
             name = item["name"]
             schema = item.get("inputSchema") or item.get("parameters") or {{"type": "object", "properties": {{}}}}
@@ -1764,6 +1878,8 @@ def _check_contract_breaks(tools_a: dict[str, dict[str, Any]], tools_cand: dict[
         req_c = set(sc.get("required") or [])
         if req_c - req_a:
             breaks.append(f"New required properties on '{{name}}': {{sorted(req_c - req_a)}}")
+        if sa.get("additionalProperties", True) is not False and sc.get("additionalProperties") is False:
+            breaks.append(f"Tightened additionalProperties=false on '{{name}}'")
         pa, pc = sa.get("properties") or {{}}, sc.get("properties") or {{}}
         for pname, pdef_a in sorted(pa.items()):
             pdef_c = pc.get(pname)
@@ -1773,14 +1889,37 @@ def _check_contract_breaks(tools_a: dict[str, dict[str, Any]], tools_cand: dict[
             if isinstance(pdef_a, dict) and isinstance(pdef_c, dict):
                 ea, ec = pdef_a.get("enum"), pdef_c.get("enum")
                 if isinstance(ea, list) and isinstance(ec, list):
-                    missing = [v for v in ea if v not in ec]
+                    ec_json = {{json.dumps(x, sort_keys=True) for x in ec}}
+                    missing = [v for v in ea if json.dumps(v, sort_keys=True) not in ec_json]
                     if missing:
                         breaks.append(f"Narrowed enum on '{{name}}.{{pname}}': missing {{missing}}")
+                ta_t = pdef_a.get("type")
+                tc_t = pdef_c.get("type")
+                if ta_t and tc_t:
+                    set_a = {{ta_t}} if isinstance(ta_t, str) else set(ta_t)
+                    set_c = {{tc_t}} if isinstance(tc_t, str) else set(tc_t)
+                    if not set_a.issubset(set_c):
+                        breaks.append(f"Incompatible type change on '{{name}}.{{pname}}': {{sorted(set_a)}} -> {{sorted(set_c)}}")
+                for kw, cmp_fn in (("minLength", lambda o, n: n > (o or 0)), ("maxLength", lambda o, n: o is None or n < o), ("minimum", lambda o, n: o is None or n > o), ("maximum", lambda o, n: o is None or n < o), ("exclusiveMinimum", lambda o, n: o is None or n >= o), ("exclusiveMaximum", lambda o, n: o is None or n <= o), ("minItems", lambda o, n: n > (o or 0)), ("maxItems", lambda o, n: o is None or n < o)):
+                    if kw in pdef_c and isinstance(pdef_c[kw], (int, float)) and cmp_fn(pdef_a.get(kw), pdef_c[kw]):
+                        breaks.append(f"Tightened {{kw}} on '{{name}}.{{pname}}': {{pdef_a.get(kw)}} -> {{pdef_c[kw]}}")
+                if "const" in pdef_c and pdef_c["const"] != pdef_a.get("const"):
+                    breaks.append(f"Tightened const on '{{name}}.{{pname}}': {{pdef_c['const']!r}}")
+                if "pattern" in pdef_c and pdef_c["pattern"] != pdef_a.get("pattern"):
+                    breaks.append(f"Changed pattern on '{{name}}.{{pname}}': {{pdef_c['pattern']!r}}")
         ca, cc = ta.get("contract"), tc.get("contract")
         if isinstance(ca, dict) and cc is None:
             breaks.append(f"Dropped x_effect_contract on '{{name}}'")
         elif isinstance(ca, dict) and isinstance(cc, dict) and ca != cc:
             breaks.append(f"Divergent x_effect_contract on '{{name}}'")
+    # Also replay any recorded structural failure witnesses against the candidate schema
+    for brk in EVIDENCE.get("compatibility_breaks") or []:
+        tname = brk.get("tool_name")
+        witness = brk.get("failing_payload")
+        if isinstance(tname, str) and isinstance(witness, dict) and tname in tools_cand:
+            errs = list(Draft202012Validator(tools_cand[tname]["schema"]).iter_errors(witness))
+            if errs:
+                breaks.append(f"Witness rejected by candidate '{{tname}}': {{errs[0].message}}")
     return breaks
 
 
@@ -1809,7 +1948,9 @@ class ToolClashGeneratedRegression(unittest.TestCase):
         if expected_tool:
             self.assertEqual(name, expected_tool, f"{{label}}: expected tool '{{expected_tool}}', got '{{name}}'")
         if target_arg and target_value is not None:
-            self.assertEqual(args.get(target_arg), target_value, f"{{label}}: expected {{target_arg}}='{{target_value}}', got '{{args.get(target_arg)}}'")
+            actual_val = args.get(target_arg)
+            same = (isinstance(actual_val, bool) is isinstance(target_value, bool)) and (type(actual_val) is type(target_value) or (isinstance(actual_val, (int, float)) and isinstance(target_value, (int, float)) and not isinstance(actual_val, bool) and not isinstance(target_value, bool))) and actual_val == target_value
+            self.assertTrue(same, f"{{label}}: expected {{target_arg}}={{target_value!r}}, got {{actual_val!r}}")
         self.assertEqual(effect, expected_intent, f"{{label}}: expected effect {{expected_intent}}, got {{effect}} on '{{name}}'")
 
     def test_cross_catalog_contract_and_replay(self) -> None:

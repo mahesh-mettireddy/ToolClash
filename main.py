@@ -22,7 +22,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from drift_auditor import _build_migration_candidate, audit_custom_manifests
+from drift_auditor import _build_migration_candidate, audit_custom_manifests, evaluate_description_remediation
 from evaluator import (
     PAIR_CATALOGS,
     _counts_from_cases,
@@ -53,6 +53,8 @@ from schemas import (
     ManifestValidationError,
     PairId,
     RegressionPackResponse,
+    RemediateDescriptionRequest,
+    RemediateDescriptionResponse,
     RetestRemediationRequest,
     RetestRemediationResponse,
     SuiteRequest,
@@ -600,12 +602,12 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 "AB": {
                     "cases": [c.model_dump() for c in ab_cases],
                     "summary": ab_suite.summary.model_dump(),
-                    "gate": build_gate_report("AB", ab_cases, source="authored_fixture", revision=REVISION),
+                    "gate": build_gate_report("AB", ab_cases, source="authored_fixture", revision=REVISION, compat_breaks=breaks_ab),
                 },
                 "AC": {
                     "cases": [c.model_dump() for c in ac_cases],
                     "summary": ac_suite.summary.model_dump(),
-                    "gate": build_gate_report("AC", ac_cases, source="authored_fixture", revision=REVISION),
+                    "gate": build_gate_report("AC", ac_cases, source="authored_fixture", revision=REVISION, compat_breaks=breaks_ac),
                 },
             },
             "examples": {
@@ -838,7 +840,11 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 else (
                     "FAIL"
                     if (audit.counts and audit.counts.failed > 0)
-                    else ("UNVERIFIED_SEMANTICS" if not has_contracts else "PASS")
+                    else (
+                        "UNVERIFIED"
+                        if len(audit.replays) == 0
+                        else ("UNVERIFIED_SEMANTICS" if not has_contracts else "PASS")
+                    )
                 )
             )
         )
@@ -866,6 +872,42 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
             unverified_assumptions=unverified_assumptions,
             audit=audit,
         )
+
+    @app.post("/api/remediate-description", response_model=RemediateDescriptionResponse)
+    async def api_remediate_description(
+        payload: RemediateDescriptionRequest,
+        request: Request,
+        x_gemini_api_key: str | None = Header(default=None),
+    ) -> RemediateDescriptionResponse:
+        _enforce_rate_limit(request, "/api/remediate-description", app.state.rate_limits["audit"])
+        clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
+        reserved = 0
+        if payload.run_live_eval:
+            clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=5)
+            reserved = 5 if not clean_byok else 0
+        try:
+            res = await evaluate_description_remediation(
+                payload.manifest_a,
+                payload.manifest_b,
+                gemini_client=app.state.gemini_client,
+                tool_name=payload.tool_name,
+                proposed_description=payload.proposed_description,
+                tool_choice_mode=payload.tool_choice_mode,
+                run_live_eval=payload.run_live_eval,
+                api_key=clean_byok,
+            )
+            caps: list[CaptureResult] = res.pop("_captures", [])
+            if payload.run_live_eval:
+                _account_captures(caps, clean_byok, reserved=reserved)
+            return RemediateDescriptionResponse.model_validate(res)
+        except ManifestValidationError as exc:
+            if reserved:
+                app.state.daily_budget.refund(reserved)
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+        except ValueError as exc:
+            if reserved:
+                app.state.daily_budget.refund(reserved)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/suite", response_model=SuiteResponse)
     async def api_suite(
@@ -1005,6 +1047,11 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
 
         assert payload.pair is not None
         id_x, id_y = PAIR_CATALOGS[payload.pair]
+        compat_breaks = check_manifest_compatibility(
+            CATALOG_SPECS[id_x],
+            CATALOG_SPECS[id_y],
+            artifact_uri=f"data/manifests/{id_y}.json",
+        )
         fps = {
             f"manifest_{id_x}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_x]]),
             f"manifest_{id_y}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_y]]),
@@ -1024,6 +1071,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 manifest_fingerprints=fps,
                 tool_choice_mode=payload.tool_choice_mode,
                 model=gc.default_model,
+                compat_breaks=compat_breaks,
             )
 
         cases = _evaluate_fixture_pair(payload.pair)
@@ -1036,6 +1084,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
             manifest_fingerprints=fps,
             tool_choice_mode="any",
             model=None,
+            compat_breaks=compat_breaks,
         )
 
     return app

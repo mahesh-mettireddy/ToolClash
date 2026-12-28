@@ -50,3 +50,19 @@ All endpoints (`/api/compare`, `/api/suite`, `/api/audit-custom`, `/api/gate`, `
 - **Failure-to-Regression Generator (`POST /api/generate-regression`)**: Emits compile-verified standalone Python `unittest` scripts (`TOOLCLASH_CANDIDATE_MANIFEST` override) + portable JSON evidence (`toolclash.regression.v1`) with zero Gemini calls. Verified via subprocess to fail on incompatible `B` and pass on compatible `C` for both E-commerce and SMS.
 - **6-Step Verified Remediation (`POST /api/retest-remediation`)**: `Detect → Explain → Propose migration → Review → Retest → Export`. Preserves original failure evidence and separates `schema_validation`, `contract_compatibility`, `behavioral_verification`, and `unverified_assumptions`.
 - **Skills Documentation (`skills/`)**: Explicitly distinguishes installed/executed skills (`gemini-api-dev`) from upstream UI/engineering patterns applied (`ui-motion-and-accessibility`, `verification-and-council`, `neuro-symbolic-contract-gate`).
+
+## 6. Replay Workbench Hardening (`feat/replay-workbench-hardening`)
+
+- **Ten Mandatory Release-Gate Defects Fixed (`tests/test_deep_regressions.py`):**
+  1. Typed target extraction & strict bool/type equality (`482019` int vs `991122` -> `WRONG_TARGET`; `AuditProbe.target_value` widened to accept numeric IDs).
+  2. Changed-tool coverage tracking in `drift_auditor.py` (withholds `PASS_TESTED` -> `UNVERIFIED` when a changed tool has 0 probes).
+  3. Expanded schema narrowing witnesses (`maxLength`, `exclusiveMinimum`, `exclusiveMaximum`, `const`, `pattern`, `minItems`, `maxItems`).
+  4. Unicode-safe NUL-delimited Git diff parsing (`git -c core.quotepath=false diff -z --name-status -M`).
+  5. Zero-replay honesty (`api_retest_remediation` never emits `behavioral_verification.status == "PASS"` when `replay_count == 0`).
+  6. SARIF completeness (`replays=` forwarded into `_build_sarif_from_cases`, plus warning findings for `UNVERIFIED_SEMANTICS`/`INCOMPLETE`, and `rules` on empty `--git-diff`).
+  7. Standalone regression parity (structural failure witnesses replayed + `minLength`/`maxLength`/`minimum`/`maximum`/type narrowing checks + Gemini `functionDeclarations` support + JSON-canonical enum comparison).
+  8. Default contract proof handling (`<default>` included in safe sets; identical contract lacking `expected_effect` returns `UNKNOWN`, never false `DISJOINT`).
+  9. `CONFLICT` proof status distinct from `DISJOINT` when safe sets intersect yet other declared keys/default diverge.
+  10. Consistent `structural_breaks` across built-in and custom gates (`compat_breaks=` passed into `build_gate_report`).
+- **4-Tab Developer Workbench (`web/index.html`, `styles.css`, `app.js`):** Replaces numbered Demo Path bar with `Playground`, `Manifest Audit`, `Test Suite`, and `Evidence`, plus standalone `/static/replay.html` managed by `bundle.py`. Pin toggles and local mapping edits preserve live `run_id`/`source`/`model`/`latency_ms`/`usage`; candidate edits immediately invalidate retest state and disable stale exports.
+- **Description Remediation (`POST /api/remediate-description`):** Schema-unchanged assertion, non-discriminator holdout probes, explicit `UNVERIFIED` on live generation failure, exact budget accounting.

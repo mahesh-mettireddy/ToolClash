@@ -32,7 +32,20 @@ def _read_lf_bytes(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
-def _render_outputs() -> tuple[bytes, bytes, bytes, dict[str, str]]:
+def _validate_csp(name: str, html_text: str, js_text: str) -> None:
+    if INLINE_SCRIPT_RE.search(html_text):
+        raise ValueError(f"CSP violation: inline <script> detected in web/{name}")
+    if INLINE_STYLE_RE.search(html_text):
+        raise ValueError(f"CSP violation: inline <style> detected in web/{name}")
+    if INLINE_STYLE_ATTR_RE.search(html_text):
+        raise ValueError(f"CSP violation: inline style= attribute detected in web/{name}")
+    if INLINE_EVENT_ATTR_RE.search(html_text):
+        raise ValueError(f"CSP violation: inline on*= handler detected in web/{name}")
+    if DANGEROUS_JS_SINK_RE.search(js_text):
+        raise ValueError(f"Security violation: dangerous DOM sink detected in web/{name}")
+
+
+def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
     for name in ("index.html", "styles.css", "app.js"):
         if not (WEB_DIR / name).exists():
             raise FileNotFoundError(f"Missing frontend source file: {WEB_DIR / name}")
@@ -40,17 +53,7 @@ def _render_outputs() -> tuple[bytes, bytes, bytes, dict[str, str]]:
     css_bytes = _read_lf_bytes(WEB_DIR / "styles.css")
     js_bytes = _read_lf_bytes(WEB_DIR / "app.js")
     html_text = _read_lf_bytes(WEB_DIR / "index.html").decode("utf-8")
-
-    if INLINE_SCRIPT_RE.search(html_text):
-        raise ValueError("CSP violation: inline <script> detected in web/index.html")
-    if INLINE_STYLE_RE.search(html_text):
-        raise ValueError("CSP violation: inline <style> detected in web/index.html")
-    if INLINE_STYLE_ATTR_RE.search(html_text):
-        raise ValueError("CSP violation: inline style= attribute detected in web/index.html")
-    if INLINE_EVENT_ATTR_RE.search(html_text):
-        raise ValueError("CSP violation: inline on*= handler detected in web/index.html")
-    if DANGEROUS_JS_SINK_RE.search(js_bytes.decode("utf-8")):
-        raise ValueError("Security violation: dangerous DOM sink detected in web/app.js")
+    _validate_csp("index.html/app.js", html_text, js_bytes.decode("utf-8"))
 
     css_hash = _sha8(css_bytes)
     js_hash = _sha8(js_bytes)
@@ -63,40 +66,54 @@ def _render_outputs() -> tuple[bytes, bytes, bytes, dict[str, str]]:
         f'src="/static/app.js?v={js_hash}"',
     )
     html_bytes = bundled_html.encode("utf-8")
+    outputs: dict[str, bytes] = {
+        "index.html": html_bytes,
+        "styles.css": css_bytes,
+        "app.js": js_bytes,
+    }
     manifest = {
         "styles.css": css_hash,
         "app.js": js_hash,
         "index.html": _sha8(html_bytes),
     }
-    return html_bytes, css_bytes, js_bytes, manifest
+
+    # Include standalone replay bench assets when present under web/
+    if all((WEB_DIR / n).exists() for n in ("replay.html", "replay.css", "replay.js")):
+        rcss = _read_lf_bytes(WEB_DIR / "replay.css")
+        rjs = _read_lf_bytes(WEB_DIR / "replay.js")
+        rhtml_text = _read_lf_bytes(WEB_DIR / "replay.html").decode("utf-8")
+        _validate_csp("replay.html/replay.js", rhtml_text, rjs.decode("utf-8"))
+        rhtml = rhtml_text.encode("utf-8")
+        outputs["replay.html"] = rhtml
+        outputs["replay.css"] = rcss
+        outputs["replay.js"] = rjs
+        manifest["replay.html"] = _sha8(rhtml)
+        manifest["replay.css"] = _sha8(rcss)
+        manifest["replay.js"] = _sha8(rjs)
+
+    return outputs, manifest
 
 
 def build() -> dict[str, str]:
-    html_bytes, css_bytes, js_bytes, manifest = _render_outputs()
+    outputs, manifest = _render_outputs()
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
-    (STATIC_DIR / "styles.css").write_bytes(css_bytes)
-    (STATIC_DIR / "app.js").write_bytes(js_bytes)
-    (STATIC_DIR / "index.html").write_bytes(html_bytes)
-    print(f"Built static/ bundle: styles.css?v={manifest['styles.css']}, app.js?v={manifest['app.js']}, index.html={manifest['index.html']}")
+    for name, content in outputs.items():
+        (STATIC_DIR / name).write_bytes(content)
+    print(f"Built static/ bundle: {', '.join(f'{k}={v}' for k, v in manifest.items())}")
     return manifest
 
 
 def check() -> int:
-    html_bytes, css_bytes, js_bytes, _ = _render_outputs()
-    expected = {
-        "index.html": html_bytes,
-        "styles.css": css_bytes,
-        "app.js": js_bytes,
-    }
+    outputs, _ = _render_outputs()
     mismatches: list[str] = []
-    for name, content in expected.items():
+    for name, content in outputs.items():
         path = STATIC_DIR / name
         if not path.exists() or _read_lf_bytes(path) != content:
             mismatches.append(name)
     if mismatches:
         print(f"Bundle check FAILED — out of sync: {', '.join(mismatches)}", file=sys.stderr)
         return 1
-    print("Bundle check OK — static/ matches web/ byte-for-byte.")
+    print(f"Bundle check OK — static/ matches web/ byte-for-byte ({len(outputs)} files).")
     return 0
 
 

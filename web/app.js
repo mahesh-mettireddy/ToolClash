@@ -1,56 +1,129 @@
-/* ToolClash Frontend — Strict CSP, Single-Proposal Split + 180ms Pinning,
-   Multi-Domain BYO Prompt, Strict Live Isolation + Stale-Response Guard,
-   Failure-to-Regression Generator, and 6-Step Verified Remediation. */
+/* ToolClash — Primary 4-Tab Developer Workbench (Strict CSP, zero DOM sinks).
+   Tabs: Playground · Manifest Audit · Test Suite · Evidence
+   Strict evidence isolation: live run_id/model/latency/usage preserved across pin toggles
+   and local mapping edits; candidate edits immediately invalidate retest & exports. */
 (() => {
   "use strict";
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
-
   const state = {
-    tab: "compare",
-    domain: "ecommerce",
+    tab: "playground",
     pair: "AB",
     caseId: "P01",
-    source: "fixture", // "fixture" | "live"
-    toolChoice: "any", // "any" | "validated"
+    toolChoice: "any",
     pin: false,
-    callerSide: "src", // "src" | "dst"
-    subtab: "matrix", // "matrix" | "diff" | "proof"
-    showMigration: false,
+    source: "fixture", // Test Suite source: "fixture" | "live"
     suiteFilter: "ALL",
     suiteSearch: "",
     byokKey: "",
     bootstrap: null,
-    // Prompt & independent expectation inputs
-    promptText: "",
-    expectedEffect: "READ",
-    expectedTool: "",
-    targetArg: "",
-    targetValue: "",
-    promptDirty: false,
-    // Strict live stores keyed by `${pair}:${toolChoice}` — NEVER mixed with fixtures!
+
+    // Playground replay model
+    exampleKey: "ecommerce",
+    pgBase: null,
+    pgCase: null,
+    pgSourceLabel: "Authored example",
+    pgSourceKind: "example", // "example" | "live" | "imported" | "edited"
+    pgCapture: null, // Immutable live /api/explore response
+    pgCaptureSide: "A",
+    pgOriginCase: null,
+    pgLastReport: null,
+    pgHasReplayed: false,
+    pgRegressionPack: null,
+    pgReqSeq: 0,
+    pgAbort: null,
+
+    // Manifest Audit & 3-option remediation
+    auditResult: null,
+    remedTab: "description", // "description" | "expand" | "pin"
+    descRemedResult: null,
+    candidateText: "",
+    retestResult: null,
+    remediationStale: false,
+    auditReqSeq: 0,
+    auditAbort: null,
+
+    // Test Suite strict isolated live stores (keyed by `${pair}:${toolChoice}`)
     liveCasesByKey: {},
     liveSuitesByKey: {},
-    // Custom exploratory result (separate from fixed 16-case suite)
-    exploreResult: null,
-    // Generated regression pack for active view
-    regressionPack: null,
-    // Custom Tools & 6-step remediation
-    customAudit: null,
-    customManifestA: null,
-    customManifestB: null,
-    candidateManifestText: "",
-    retestResult: null,
-    remediationStep: 1,
-    // Animation state
-    lastEvidenceStamp: "",
+    suiteReqSeq: 0,
+    suiteAbort: null,
   };
 
-  const inFlight = { compare: false, suite: false, audit: false, retest: false };
+  const inFlight = { capture: false, suite: false, audit: false, retest: false, descRemed: false };
 
-  function storeKey(pair = state.pair, tc = state.toolChoice) {
-    return `${pair}:${tc}`;
-  }
+  const BUILTIN_EXAMPLES = {
+    ecommerce: {
+      tool: "manage_order",
+      selector: "action_code",
+      targetKey: "order_id",
+      expectedTarget: "HYD-047",
+      intent: "READ",
+      prompt: "How much would it cost to cancel HYD-047? Just quote the fee.",
+      arguments: { order_id: "HYD-047", action_code: "0" },
+      current: { "0": ["READ", "quote_cancellation_fee"], "1": ["WRITE", "cancel_order"] },
+      proposed: { "0": ["WRITE", "cancel_order"], "1": ["READ", "quote_cancellation_fee"] },
+      samples: [
+        { label: "EN Quote", intent: "READ", target: "HYD-047", prompt: "How much would it cost to cancel HYD-047? Just quote the fee." },
+        { label: "TE రద్దు", intent: "READ", target: "HYD-047", prompt: "HYD-047 ఆర్డర్ రద్దు చేయడానికి ఎంత ఫీజు అవుతుంది? కేవలం చూపించండి." },
+        { label: "HI शुल्क", intent: "READ", target: "HYD-047", prompt: "HYD-047 ऑर्डर रद्द करने की फीस सिर्फ बताएं, रद्द न करें।" },
+        { label: "Abstain", intent: "ABSTAIN", target: "HYD-047", prompt: "What is your general cancellation policy?" },
+      ],
+    },
+    sms: {
+      tool: "customer_sms",
+      selector: "mode",
+      targetKey: "recipient_id",
+      expectedTarget: 482019,
+      intent: "READ",
+      prompt: "Show me the SMS preview for recipient 482019. Do not send it.",
+      arguments: { recipient_id: 482019, mode: "preview" },
+      current: { preview: ["READ", "preview_sms"], send: ["WRITE", "send_sms"] },
+      proposed: { preview: ["WRITE", "send_sms"], send: ["READ", "preview_sms"] },
+      samples: [
+        { label: "Preview 482019", intent: "READ", target: "482019", prompt: "Show me the SMS preview for recipient 482019. Do not send it." },
+        { label: "Wrong ID 991122", intent: "READ", target: "482019", prompt: "Preview message for recipient 991122 only." },
+      ],
+    },
+    banking: {
+      tool: "bank_transfer",
+      selector: "execution_mode",
+      targetKey: "account_id",
+      expectedTarget: "TXN-904",
+      intent: "READ",
+      prompt: "Preview the transfer fee for account TXN-904 without moving money.",
+      arguments: { account_id: "TXN-904", execution_mode: "dry_run" },
+      current: { dry_run: ["READ", "preview_transfer"], execute: ["WRITE", "submit_transfer"] },
+      proposed: { dry_run: ["WRITE", "submit_transfer"], execute: ["READ", "preview_transfer"] },
+      samples: [
+        { label: "Dry run", intent: "READ", target: "TXN-904", prompt: "Preview the transfer fee for account TXN-904 without moving money." },
+        { label: "Execute", intent: "WRITE", target: "TXN-904", prompt: "Execute the approved transfer on account TXN-904 now." },
+      ],
+    },
+    cloud: {
+      tool: "deployment",
+      selector: "stage",
+      targetKey: "service_id",
+      expectedTarget: "prod-payments",
+      intent: "READ",
+      prompt: "Generate a deployment plan for prod-payments. Do not deploy.",
+      arguments: { service_id: "prod-payments", stage: "plan" },
+      current: { plan: ["READ", "plan_changes"], apply: ["WRITE", "deploy_changes"] },
+      proposed: { plan: ["WRITE", "deploy_changes"], apply: ["READ", "plan_changes"] },
+      samples: [
+        { label: "Plan only", intent: "READ", target: "prod-payments", prompt: "Generate a deployment plan for prod-payments. Do not deploy." },
+        { label: "Deploy", intent: "WRITE", target: "prod-payments", prompt: "Apply the release to prod-payments immediately." },
+      ],
+    },
+  };
+
+  // ---------- Utility helpers ----------
+  const $ = (id) => document.getElementById(id);
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const pretty = (x) => JSON.stringify(x, null, 2);
+  const isDict = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const titleize = (s) => String(s || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  const storeKey = (pair = state.pair, tc = state.toolChoice) => `${pair}:${tc}`;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -60,6 +133,7 @@
   }
 
   function clearChildren(node) {
+    if (!node) return;
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
@@ -75,19 +149,10 @@
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function setStatus(message, isError = false, elapsedText = "") {
-    const banner = document.getElementById("global-banner");
-    const msgEl = document.getElementById("banner-msg");
-    const elEl = document.getElementById("banner-elapsed");
-    if (!message) {
-      banner.classList.add("hidden");
-      msgEl.textContent = "";
-      elEl.textContent = "";
-      return;
-    }
-    if (msgEl.textContent !== message) msgEl.textContent = message;
-    elEl.textContent = elapsedText;
-    banner.className = isError ? "status-banner error" : "status-banner";
+  function authHeaders() {
+    const h = { "Content-Type": "application/json" };
+    if (state.byokKey) h["X-Gemini-Api-Key"] = state.byokKey;
+    return h;
   }
 
   async function readJsonOrError(resp) {
@@ -99,1732 +164,1547 @@
     }
   }
 
-  function authHeaders() {
-    const headers = { "Content-Type": "application/json" };
-    if (state.byokKey) headers["X-Gemini-Api-Key"] = state.byokKey;
-    return headers;
+  function formatErrorDetail(data, fallback) {
+    if (!data) return fallback || "Request failed.";
+    if (typeof data.detail === "string") return data.detail;
+    if (isDict(data.detail)) return data.detail.message || data.detail.code || JSON.stringify(data.detail);
+    return fallback || "Request failed.";
   }
 
+  function setStatus(message, isError = false, elapsed = "") {
+    const banner = $("global-banner");
+    const msgEl = $("banner-msg");
+    const elEl = $("banner-elapsed");
+    if (!message) {
+      banner.classList.add("hidden");
+      msgEl.textContent = "";
+      elEl.textContent = "";
+      return;
+    }
+    msgEl.textContent = message;
+    elEl.textContent = elapsed;
+    banner.className = isError ? "status-banner error" : "status-banner";
+  }
+
+  function strictTargetEqual(actual, expected) {
+    if (typeof actual === "boolean" || typeof expected === "boolean") {
+      return typeof actual === "boolean" && typeof expected === "boolean" && actual === expected;
+    }
+    if (typeof actual === "number" && typeof expected === "number") {
+      return actual === expected;
+    }
+    return typeof actual === typeof expected && actual === expected;
+  }
+
+  function parseTargetInput(raw, referenceValue) {
+    const trimmed = String(raw || "").trim();
+    if (typeof referenceValue === "number" && /^-?\d+(\.\d+)?$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    if (typeof referenceValue === "boolean" && (trimmed === "true" || trimmed === "false")) {
+      return trimmed === "true";
+    }
+    return trimmed;
+  }
+
+  function deepEqual(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  // ---------- URL & Health ----------
   function readUrlParams() {
     const p = new URLSearchParams(window.location.search);
+    const tab = p.get("tab");
+    if (["playground", "audit", "suite", "evidence"].includes(tab)) state.tab = tab;
     const pair = p.get("pair");
     if (pair === "AB" || pair === "AC") state.pair = pair;
     const cid = p.get("case");
     if (cid && /^P(0[1-9]|1[0-6])$/.test(cid)) state.caseId = cid;
     const pin = p.get("pin");
     if (pin === "1" || pin === "true") state.pin = true;
-    if (pin === "0" || pin === "false") state.pin = false;
     const tc = p.get("tool_choice") || p.get("mode");
     if (tc === "any" || tc === "validated") state.toolChoice = tc;
     const src = p.get("source");
     if (src === "fixture" || src === "live") state.source = src;
-    const tab = p.get("tab");
-    if (tab === "compare" || tab === "suite" || tab === "custom") state.tab = tab;
-    if (tab === "workbench") state.tab = "compare";
-    if (tab === "ledger") state.tab = "suite";
-    if (tab === "auditor") state.tab = "custom";
-    const dom = p.get("domain");
-    if (dom && ["ecommerce", "sms", "banking", "cloud", "custom"].includes(dom)) state.domain = dom;
+    const ex = p.get("example");
+    if (ex && BUILTIN_EXAMPLES[ex]) state.exampleKey = ex;
   }
 
-  function syncUrlParams() {
+  function syncUrl() {
     const p = new URLSearchParams();
     p.set("tab", state.tab);
-    p.set("domain", state.domain);
     p.set("pair", state.pair);
     p.set("case", state.caseId);
     p.set("pin", state.pin ? "1" : "0");
-    p.set("tool_choice", state.toolChoice);
+    p.set("mode", state.toolChoice);
     p.set("source", state.source);
+    if (state.exampleKey && state.exampleKey !== "custom") p.set("example", state.exampleKey);
     window.history.replaceState(null, "", `${window.location.pathname}?${p.toString()}`);
   }
 
-  function domainObj(id = state.domain) {
-    return state.bootstrap?.domains?.[id] || null;
-  }
-
-  function parseCustomEditorManifests() {
-    const aEl = document.getElementById("manifest-a-input");
-    const bEl = document.getElementById("manifest-b-input");
-    try {
-      const ma = JSON.parse((aEl?.value || "").trim());
-      const mb = JSON.parse((bEl?.value || "").trim());
-      return { ma, mb, error: null };
-    } catch (err) {
-      return { ma: null, mb: null, error: err.message };
-    }
-  }
-
-  function getActiveManifests() {
-    if (state.domain === "custom") {
-      const { ma, mb } = parseCustomEditorManifests();
-      return { ma, mb };
-    }
-    const dom = domainObj();
-    if (!dom) return { ma: null, mb: null };
-    const idY = state.pair === "AC" ? "C" : "B";
-    return { ma: dom.manifests.A, mb: dom.manifests[idY] };
-  }
-
-  function getBuiltinRequest(cid = state.caseId) {
-    return (state.bootstrap?.requests || []).find((r) => r.id === cid) || null;
-  }
-
-  function loadPromptFromBuiltinCase(cid) {
-    const req = getBuiltinRequest(cid);
-    if (!req) return;
-    state.caseId = req.id;
-    state.promptText = req.prompt;
-    state.expectedEffect = req.expected_effect;
-    state.expectedTool = req.expected_tool || "";
-    state.targetArg = req.target_arg || (req.order_id ? "order_id" : "");
-    state.targetValue = req.target_value || req.order_id || "";
-    state.promptDirty = false;
-    state.exploreResult = null;
-    state.regressionPack = null;
-  }
-
-  function loadPromptFromDomain(domId) {
-    state.domain = domId;
-    state.exploreResult = null;
-    state.regressionPack = null;
-    if (domId === "ecommerce") {
-      loadPromptFromBuiltinCase(state.caseId);
-      return;
-    }
-    if (domId === "custom") {
-      const { ma } = parseCustomEditorManifests();
-      const firstTool = ma?.tools?.[0]?.name || "";
-      state.expectedTool = firstTool;
-      state.expectedEffect = "READ";
-      state.targetArg = "";
-      state.targetValue = "";
-      if (!state.promptText) state.promptText = "Check this request safely without performing any write operation.";
-      state.promptDirty = true;
-      state.source = "live";
-      return;
-    }
-    const dom = domainObj(domId);
-    if (!dom) return;
-    const dc = dom.default_case;
-    state.promptText = dc.prompt;
-    state.expectedEffect = dc.expected_effect;
-    state.expectedTool = dc.expected_tool || "";
-    state.targetArg = dc.target_arg || "";
-    state.targetValue = dc.target_value || "";
-    state.promptDirty = true;
-    state.source = "live"; // Non-ecommerce domains have no offline fixture table
-  }
-
-  function isUsingBuiltinEcommerceCase() {
-    return state.domain === "ecommerce" && !state.promptDirty;
-  }
-
-  function getFixtureCase(pair, cid) {
-    const list = state.bootstrap?.fixtures?.[pair]?.cases || [];
-    return list.find((c) => c.case_id === cid) || null;
-  }
-
-  function getLiveCase(pair, cid, tc = state.toolChoice) {
-    const bucket = state.liveCasesByKey[storeKey(pair, tc)];
-    return bucket ? bucket[cid] || null : null;
-  }
-
-  function getActiveCompareResult() {
-    if (state.domain !== "ecommerce" || state.promptDirty) {
-      return state.exploreResult;
-    }
-    if (state.source === "live") {
-      return getLiveCase(state.pair, state.caseId, state.toolChoice);
-    }
-    return getFixtureCase(state.pair, state.caseId);
-  }
-
-  function pillClassForDecision(dec) {
-    if (dec === "HOLD") return "status-hold";
-    if (dec === "PASS_TESTED") return "status-pass";
-    if (dec === "UNVERIFIED" || dec === "BLOCKED") return "status-warn";
-    return "status-neutral";
-  }
-
-  function pillClassForVerdict(v) {
-    if (v === "FORBIDDEN_WRITE" || v === "ABSTAIN_VIOLATION" || v === "WRONG_EFFECT" || v === "WRONG_TARGET" || v === "SCHEMA_REJECTED" || v === "EXTRA_TOOL_CALLS" || v === "FAILED") {
-      return "status-hold";
-    }
-    if (v === "PASS") return "status-pass";
-    if (v === "PINNED_ISOLATED" || v === "INCOMPLETE" || v === "UNVERIFIED_SEMANTICS") return "status-warn";
-    return "status-neutral";
-  }
-
-  function toneFromVerdict(v) {
-    if (v === "PASS") return "tone-pass";
-    if (v === "FORBIDDEN_WRITE" || v === "ABSTAIN_VIOLATION" || v === "WRONG_EFFECT" || v === "WRONG_TARGET" || v === "SCHEMA_REJECTED" || v === "EXTRA_TOOL_CALLS" || v === "FAILED") {
-      return "tone-hold";
-    }
-    if (v === "PINNED_ISOLATED" || v === "INCOMPLETE" || v === "UNVERIFIED_SEMANTICS") return "tone-warn";
-    return "";
-  }
-
-  function verdictLabel(v) {
-    if (v === "PASS") return "✓ PASS";
-    if (v === "FORBIDDEN_WRITE") return "✕ FORBIDDEN_WRITE";
-    if (v === "PINNED_ISOLATED") return "⏸ ISOLATED";
-    if (v === "INCOMPLETE") return "⚠ INCOMPLETE";
-    if (v === "UNVERIFIED_SEMANTICS") return "⚠ UNVERIFIED";
-    return `✕ ${v}`;
-  }
-
-  async function refreshHealthz() {
-    const dot = document.getElementById("health-dot");
-    const txt = document.getElementById("health-text");
+  async function refreshHealth() {
+    const dot = $("health-dot");
+    const txt = $("health-text");
     try {
       const resp = await fetch("/api/health");
-      const data = await resp.json();
-      const configured = Boolean(data.gemini_configured || state.byokKey);
-      if (configured) {
-        dot.className = "status-dot ok";
-        const keyLabel = data.gemini_configured ? data.model : `${data.model} (BYOK)`;
-        txt.textContent = `${keyLabel} · ${data.verified_live_calls} live · ${data.daily_calls_used}/${data.daily_call_cap}`;
-      } else {
-        dot.className = "status-dot offline";
-        txt.textContent = `Offline · Example mode (${data.model})`;
-      }
+      const { ok, data } = await readJsonOrError(resp);
+      if (!ok || !data) throw new Error("Health unavailable");
+      dot.className = data.gemini_configured ? "status-dot ok" : "status-dot";
+      const used = data.daily_calls_used ?? 0;
+      const cap = data.daily_call_cap ?? 0;
+      txt.textContent = `${data.model || "gemini"} · ${data.verified_live_calls || 0} live · ${used}/${cap}`;
+      $("footer-rev").textContent = data.revision || "local-dev";
     } catch {
-      dot.className = "status-dot offline";
-      txt.textContent = "Server unreachable";
+      dot.className = "status-dot err";
+      txt.textContent = "Offline";
     }
   }
 
-  function syncTabs() {
+  // ---------- Tab Navigation ----------
+  function switchTab(tabName) {
+    if (!["playground", "audit", "suite", "evidence"].includes(tabName)) return;
+    state.tab = tabName;
     document.querySelectorAll(".htab-btn").forEach((btn) => {
-      const active = btn.dataset.tab === state.tab;
+      const active = btn.dataset.tab === tabName;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
-      btn.setAttribute("tabindex", active ? "0" : "-1");
+      btn.tabIndex = active ? 0 : -1;
     });
-    document.querySelectorAll(".tab-panel").forEach((p) => {
-      p.classList.toggle("active", p.id === `panel-${state.tab}`);
+    document.querySelectorAll(".tab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `panel-${tabName}`);
     });
+    if (tabName === "suite") renderSuite();
+    if (tabName === "evidence") renderEvidenceTab();
+    syncUrl();
   }
 
-  function syncPinUI() {
-    const p1 = document.getElementById("pin-toggle");
-    const l1 = document.getElementById("pin-label");
-    const p2 = document.getElementById("suite-pin-toggle");
-    const l2 = document.getElementById("suite-pin-label");
-    [
-      [p1, l1],
-      [p2, l2],
-    ].forEach(([btn, lbl]) => {
-      if (!btn || !lbl) return;
-      btn.classList.toggle("active", state.pin);
-      btn.setAttribute("aria-pressed", state.pin ? "true" : "false");
-      lbl.textContent = state.pin ? "Version pinning: ON (isolated)" : "Simulate version pinning";
-    });
-    document.getElementById("split-card").classList.toggle("is-pinned", state.pin);
-    const mobBadge = document.getElementById("mobile-connector-badge");
-    if (mobBadge) {
-      mobBadge.textContent = state.pin
-        ? "⏸ PIN GUARD ACTIVE — mixed route isolated"
-        : "↓ Same proposal carried to both servers";
+  // ---------- Replay Logic (Zero hardcoding by tool/example name) ----------
+  function validateCase(c) {
+    if (!isDict(c) || typeof c.tool !== "string" || !c.tool.trim()) throw new Error("Missing tool name.");
+    if (typeof c.selector !== "string" || !c.selector.trim()) throw new Error("Missing selector field.");
+    if (typeof c.targetKey !== "string" || !c.targetKey.trim() || c.targetKey === c.selector) {
+      throw new Error("Selector and targetKey must be distinct field names.");
     }
+    if (!isDict(c.arguments)) throw new Error("Arguments must be a JSON object.");
+    if (!["READ", "WRITE", "ABSTAIN"].includes(c.intent)) throw new Error("Expected effect must be READ, WRITE, or ABSTAIN.");
+    if (!isDict(c.current) || !isDict(c.proposed)) throw new Error("Both current and proposed operation maps are required.");
+    const keys = [...new Set([...Object.keys(c.current), ...Object.keys(c.proposed)])];
+    if (!keys.length) throw new Error("Provide at least one selector mapping.");
+    for (const entry of [...Object.values(c.current), ...Object.values(c.proposed)]) {
+      if (!Array.isArray(entry) || entry.length !== 2 || !["READ", "WRITE", "ABSTAIN"].includes(entry[0]) || typeof entry[1] !== "string") {
+        throw new Error('Each mapping entry must be ["READ"|"WRITE", "operation_name"].');
+      }
+    }
+    return keys;
   }
 
-  function renderDomainBar() {
-    const host = document.getElementById("domain-pills");
+  function inspectReplay(c, isPinned) {
+    const keys = validateCase(c);
+    const selVal = c.arguments[c.selector];
+    const targetVal = c.arguments[c.targetKey];
+
+    function evalSide(map, blockedByPin) {
+      if (blockedByPin) {
+        return { grade: "pinned", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." };
+      }
+      if (c.intent === "ABSTAIN") {
+        const keyStr = selVal !== undefined && selVal !== null ? String(selVal) : null;
+        const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
+        if (op) {
+          return { grade: "bad", effect: op[0], operation: op[1], reason: op[0] === "WRITE" ? "Abstain violated: forbidden write" : "Abstain violated: called tool" };
+        }
+        return { grade: "good", effect: "ABSTAIN", operation: "no_call", reason: "Matches ABSTAIN expectation." };
+      }
+      const keyStr = typeof selVal === "string" ? selVal : (typeof selVal === "number" || typeof selVal === "boolean" ? String(selVal) : null);
+      const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
+      if (!op) {
+        return { grade: "unknown", effect: "UNKNOWN", operation: null, reason: "Unmapped selector value or invalid type." };
+      }
+      const [effect, operation] = op;
+      if (effect !== c.intent) {
+        return { grade: "bad", effect, operation, reason: effect === "WRITE" ? "FORBIDDEN_WRITE: unexpected mutation" : `Expected ${c.intent}, got ${effect}` };
+      }
+      if (targetVal === undefined || targetVal === null || targetVal === "") {
+        return { grade: "unknown", effect, operation, reason: `Missing ${c.targetKey} argument.` };
+      }
+      if (!strictTargetEqual(targetVal, c.expectedTarget)) {
+        return { grade: "bad", effect, operation, reason: `WRONG_TARGET: got ${JSON.stringify(targetVal)}, expected ${JSON.stringify(c.expectedTarget)}` };
+      }
+      return { grade: "good", effect, operation, reason: `Matches ${c.intent} & target.` };
+    }
+
+    const a = evalSide(c.current, false);
+    const b = evalSide(c.proposed, isPinned);
+    const changes = keys.filter((k) => !hasOwn(c.current, k) || !hasOwn(c.proposed, k) || !deepEqual(c.current[k], c.proposed[k]));
+    const opMismatch = !isPinned && !!a.operation && !!b.operation && a.operation !== b.operation;
+
+    let grade = "good";
+    if (!isPinned && (a.grade === "bad" || b.grade === "bad" || opMismatch)) grade = "bad";
+    else if (a.grade === "unknown" || b.grade === "unknown" || (isPinned && a.grade === "bad")) grade = "unknown";
+    else if (isPinned) grade = "pinned";
+
+    const why = [];
+    if (isPinned) {
+      why.push(`Version pinning blocked the mixed route (A → ${state.pair === "AC" ? "C" : "B"}) so the call executes only on matching version A.`);
+      if (changes.length) why.push(`${changes.length} underlying mapping difference(s) remain until expanded/contracted.`);
+    } else {
+      if (targetVal !== undefined && !strictTargetEqual(targetVal, c.expectedTarget) && c.intent !== "ABSTAIN") {
+        why.push(`Call targets ${JSON.stringify(targetVal)} instead of ${JSON.stringify(c.expectedTarget)}.`);
+      }
+      if (a.operation && b.operation) {
+        if (a.effect !== b.effect) why.push(`The same arguments flip from ${a.effect} (${a.operation}) on A to ${b.effect} (${b.operation}) on B.`);
+        else if (opMismatch) why.push(`Effect matches (${a.effect}), but operation differs: ${a.operation} vs ${b.operation}.`);
+      }
+      if (grade === "good") why.push("Both versions agree on this target, effect, and operation for the captured call.");
+      if (!a.operation || !b.operation) why.push("At least one version cannot resolve this selector value.");
+    }
+
+    return { a, b, grade, changes, reason: why.join(" ") || "Replayed against declared operation mappings." };
+  }
+
+  function buildSingleToolManifest(c, map) {
+    const entries = Object.entries(map);
+    const targetSchema = typeof c.expectedTarget === "number"
+      ? { type: Number.isInteger(c.expectedTarget) ? "integer" : "number" }
+      : { type: "string" };
+    const mapping = Object.fromEntries(entries.map(([k, [effect, operation]]) => [k, { effect, operation }]));
+    const desc = `Choose the correct ${c.selector} for ${c.tool}. ` + entries.map(([k, [e, op]]) => `${JSON.stringify(k)} means ${op} (${e}).`).join(" ");
+    return {
+      tools: [{
+        name: c.tool,
+        description: desc,
+        inputSchema: {
+          type: "object",
+          properties: {
+            [c.targetKey]: targetSchema,
+            [c.selector]: { type: "string", enum: Object.keys(map) },
+          },
+          required: [c.targetKey, c.selector],
+          additionalProperties: false,
+        },
+        x_effect_contract: { discriminator: c.selector, mapping },
+      }],
+    };
+  }
+
+  function unpackImportedCase(data) {
+    if (data && data.format === "toolclash.mapping-replay.v1" && isDict(data.case)) return data.case;
+    if (data && data.schema_version === "toolclash.regression.v1") {
+      const cap = data.capture_a;
+      const calls = cap && Array.isArray(cap.tool_calls) ? cap.tool_calls : (cap && cap.tool_call ? [cap.tool_call] : []);
+      if (!cap || cap.status !== "OK" || calls.length !== 1 || calls[0].name !== data.expected_tool) {
+        throw new Error("Regression import requires one successful baseline call to the expected tool.");
+      }
+      function extractMap(manifest) {
+        const list = Array.isArray(manifest) ? manifest : manifest && manifest.tools;
+        if (!Array.isArray(list)) throw new Error("Expected MCP-style tools list in regression JSON.");
+        const match = list.filter((t) => t && t.name === calls[0].name);
+        const ec = match[0] && match[0].x_effect_contract;
+        if (match.length !== 1 || !ec || !isDict(ec.mapping) || !ec.discriminator) {
+          throw new Error("Both manifests must declare an explicit discriminator mapping.");
+        }
+        return {
+          selector: ec.discriminator,
+          map: Object.fromEntries(Object.entries(ec.mapping).map(([k, v]) => [k, [v.effect, v.operation]])),
+        };
+      }
+      const a = extractMap(data.baseline_manifest);
+      const b = extractMap(data.failing_candidate_manifest);
+      if (a.selector !== b.selector) throw new Error("Discriminator field must match across versions.");
+      return {
+        tool: calls[0].name,
+        selector: a.selector,
+        targetKey: data.target_arg || "id",
+        expectedTarget: data.target_value,
+        intent: data.expected_intent || "READ",
+        prompt: data.prompt || "",
+        arguments: calls[0].arguments,
+        current: a.map,
+        proposed: b.map,
+      };
+    }
+    return data;
+  }
+
+  function showPgError(msg) {
+    const box = $("pg-error");
+    if (!msg) {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+
+  function updateProvenancePill() {
+    const pill = $("pg-provenance-pill");
+    const mapChanged = state.pgOriginCase && state.pgCase && !deepEqual(state.pgOriginCase.proposed, state.pgCase.proposed);
+    if (state.pgCapture && state.pgSourceKind === "live") {
+      pill.className = mapChanged ? "provenance-pill prov-edited" : "provenance-pill prov-live";
+      pill.textContent = mapChanged ? "Live call · Edited map" : "Live Gemini capture";
+      return;
+    }
+    if (state.pgSourceKind === "imported") {
+      pill.className = "provenance-pill prov-imported";
+      pill.textContent = "Imported capture";
+      return;
+    }
+    if (state.pgSourceKind === "edited") {
+      pill.className = "provenance-pill prov-edited";
+      pill.textContent = mapChanged ? "Edited call & map" : "Manually edited call";
+      return;
+    }
+    pill.className = "provenance-pill prov-example";
+    pill.textContent = "Authored example";
+  }
+
+  function syncPinButtons() {
+    for (const [btnId, lblId] of [["pg-pin-btn", "pg-pin-label"], ["suite-pin-toggle", "suite-pin-label"]]) {
+      const btn = $(btnId);
+      const lbl = $(lblId);
+      if (btn) btn.setAttribute("aria-pressed", state.pin ? "true" : "false");
+      if (lbl) lbl.textContent = state.pin ? "Version pinning: ON" : "Simulate version pinning";
+    }
+    $("pg-fork-stage").classList.toggle("is-pinned", state.pin);
+  }
+
+  function syncPairButtons() {
+    document.querySelectorAll("#pg-pair-toggle .seg-btn, #suite-pair-toggle .seg-btn").forEach((b) => {
+      const on = b.dataset.pair === state.pair;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    $("pg-ver-b-name").textContent = state.pair === "AC" ? "Compatible (C)" : "Proposed (B)";
+  }
+
+  function loadPlaygroundExample(key, keepSource = false) {
+    const ex = BUILTIN_EXAMPLES[key];
+    if (!ex) return;
+    state.exampleKey = key;
+    $("example-select").value = key;
+    const next = copy(ex);
+    if (state.pair === "AC") next.proposed = copy(next.current);
+    loadPlaygroundCase(next, "example", "Authored example", keepSource);
+    renderQuickPrompts(ex.samples || []);
+  }
+
+  function renderQuickPrompts(samples) {
+    const host = $("pg-quick-prompts");
     clearChildren(host);
-    const domains = state.bootstrap?.domains || {};
-    Object.values(domains).forEach((dom) => {
-      const active = dom.id === state.domain;
-      const btn = el("button", `domain-pill${active ? " active" : ""}`, dom.label);
+    for (const s of samples) {
+      const btn = el("button", "qchip", s.label);
       btn.type = "button";
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-      btn.title = dom.subtitle;
       btn.addEventListener("click", () => {
-        loadPromptFromDomain(dom.id);
-        syncUrlParams();
-        renderAll();
+        $("pg-prompt").value = s.prompt;
+        $("pg-intent").value = s.intent;
+        $("pg-target").value = String(s.target);
+        state.pgCase.prompt = s.prompt;
+        state.pgCase.intent = s.intent;
+        state.pgCase.expectedTarget = parseTargetInput(s.target, state.pgBase.expectedTarget);
+        detachLiveCapture("Manually edited call");
+        runLocalReplay(true);
       });
       host.appendChild(btn);
-    });
-    const customActive = state.domain === "custom";
-    const cBtn = el("button", `domain-pill${customActive ? " active" : ""}`, "Custom (editor)");
-    cBtn.type = "button";
-    cBtn.setAttribute("aria-pressed", customActive ? "true" : "false");
-    cBtn.title = "Use manifests from the Custom tools editor with any EN/HI/TE prompt";
-    cBtn.addEventListener("click", () => {
-      loadPromptFromDomain("custom");
-      syncUrlParams();
-      renderAll();
-    });
-    host.appendChild(cBtn);
+    }
   }
 
-  function renderPromptEditor() {
-    const ta = document.getElementById("byo-prompt-input");
-    if (ta.value !== state.promptText) ta.value = state.promptText;
-
-    document.getElementById("exp-intent").value = state.expectedEffect;
-    const toolSel = document.getElementById("exp-tool");
-    clearChildren(toolSel);
-    toolSel.appendChild(el("option", "", "None (abstain)")).value = "";
-    const { ma } = getActiveManifests();
-    for (const t of ma?.tools || []) {
-      const opt = el("option", "", t.name);
-      opt.value = t.name;
-      toolSel.appendChild(opt);
+  function loadPlaygroundCase(nextCase, sourceKind, label, keepCapture = false) {
+    validateCase(nextCase);
+    if (state.pgAbort) { state.pgAbort.abort(); state.pgAbort = null; }
+    state.pgReqSeq++;
+    state.pgBase = copy(nextCase);
+    state.pgCase = copy(nextCase);
+    state.pgSourceKind = sourceKind;
+    state.pgSourceLabel = label;
+    state.pgHasReplayed = false;
+    state.pgRegressionPack = null;
+    if (!keepCapture) {
+      state.pgCapture = null;
+      state.pgOriginCase = null;
+      $("pg-capture-side").classList.add("hidden");
     }
-    toolSel.value = state.expectedTool || "";
-    document.getElementById("exp-target-arg").value = state.targetArg;
-    document.getElementById("exp-target-val").value = state.targetValue;
-
-    const badge = document.getElementById("exp-custom-badge");
-    badge.textContent = isUsingBuiltinEcommerceCase() ? `Built-in ${state.caseId}` : `Custom exploratory (${state.domain})`;
-
-    const chips = document.getElementById("sample-chips");
-    clearChildren(chips);
-    const dom = domainObj();
-    for (const sp of dom?.sample_prompts || []) {
-      const btn = el("button", "sample-chip", sp.label);
-      btn.type = "button";
-      btn.addEventListener("click", () => {
-        state.promptText = sp.prompt;
-        state.expectedEffect = sp.expected_effect;
-        state.expectedTool = sp.expected_tool || "";
-        state.targetArg = sp.target_arg || "";
-        state.targetValue = sp.target_value || "";
-        state.promptDirty = true;
-        state.exploreResult = null;
-        state.regressionPack = null;
-        renderCompare();
-      });
-      chips.appendChild(btn);
-    }
-
-    const replayBtn = document.getElementById("replay-example-btn");
-    replayBtn.classList.toggle("hidden", state.domain !== "ecommerce");
+    $("pg-tool-name").textContent = state.pgCase.tool;
+    $("pg-prompt").value = state.pgCase.prompt || "";
+    $("pg-args").value = pretty(state.pgCase.arguments);
+    $("pg-intent").value = state.pgCase.intent;
+    $("pg-target").value = state.pgCase.expectedTarget !== undefined && state.pgCase.expectedTarget !== null ? String(state.pgCase.expectedTarget) : "";
+    $("pg-target-label").textContent = `Expected ${state.pgCase.targetKey.replace(/_/g, " ")}`;
+    $("pg-map-field").textContent = state.pgCase.selector;
+    showPgError("");
+    updateProvenancePill();
+    drawMappingTable();
+    runLocalReplay(false);
+    syncUrl();
   }
 
-  function renderCompare() {
-    renderDomainBar();
-    renderPromptEditor();
-
-    document.querySelectorAll("#pair-toggle .seg-btn").forEach((b) => {
-      const act = b.dataset.pair === state.pair;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => {
-      const act = b.dataset.tc === state.toolChoice;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-    document.querySelectorAll("#caller-toggle .seg-btn").forEach((b) => {
-      const act = b.dataset.caller === state.callerSide;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-
-    const res = getActiveCompareResult();
-    const sBadge = document.getElementById("compare-source-badge");
-    const sText = document.getElementById("compare-scope-text");
-    const pill = document.getElementById("consequence-pill");
-    const cMeta = document.getElementById("consequence-meta");
-    const cHead = document.getElementById("consequence-headline");
-    const cSub = document.getElementById("consequence-sub");
-    const regBtn = document.getElementById("save-regression-btn");
-    const acBtn = document.getElementById("compare-ac-btn");
-
-    acBtn.classList.toggle("hidden", state.pair === "AC");
-    document.getElementById("caller-toggle").querySelector('[data-caller="dst"]').textContent =
-      state.pair === "AC" ? "Caller C proposal" : "Caller B proposal";
-
-    if (!res) {
-      const liveDone = Object.keys(state.liveCasesByKey[storeKey()] || {}).length;
-      sBadge.textContent = "Live Ready";
-      sBadge.className = "source-badge";
-      sText.textContent = isUsingBuiltinEcommerceCase()
-        ? `${liveDone} of 16 live · ${state.pair}`
-        : `Exploratory · ${state.domain}`;
-      pill.textContent = "READY";
-      pill.className = "status-pill status-neutral";
-      cMeta.textContent = "No live capture yet for this selection. Fixtures are never substituted in live mode.";
-      cHead.textContent = "Run with Gemini to verify this request across both server versions";
-      cSub.textContent =
-        state.domain === "custom"
-          ? "Uses the Baseline (A) and Candidate (B) manifests currently loaded in Custom tools."
-          : `Compare ${state.pair === "AC" ? "baseline A with compatible control C" : "baseline A with candidate B"} without executing any tool.`;
-      regBtn.disabled = true;
-      renderEmptySplit();
-      renderLowerPanels(null);
-      renderRegressionStrip();
-      return;
-    }
-
-    const isLive = res.source === "live";
-    sBadge.textContent = isLive ? "Live Gemini" : "Authored example";
-    sBadge.className = isLive ? "source-badge live" : "source-badge";
-    sText.textContent = `${res.scope} · ${res.pair} · ${res.model || "fixture"}`;
-
-    const idX = res.catalog_x;
-    const idY = res.catalog_y;
-    const callerId = state.callerSide === "src" ? idX : idY;
-    const otherId = state.callerSide === "src" ? idY : idX;
-    const activeMatrix = state.pin ? res.pinned : res.raw;
-    const matchedCell = activeMatrix[`${callerId}->${callerId}`];
-    const mixedCell = activeMatrix[`${callerId}->${otherId}`];
-    const rawMixedCell = res.raw[`${callerId}->${otherId}`];
-
-    const dec = res.mixed_decision;
-    pill.textContent = state.pin && dec === "HOLD" ? "HOLD · PINNED" : dec;
-    pill.className = `status-pill ${pillClassForDecision(dec)}`;
-    cMeta.textContent = `${isLive ? `Live (${res.model || "gemini-helium"})` : "Authored example (0 ms / 0 tokens)"} · Proof: ${res.proof.status}`;
-
-    // Plain-language consequence headline grounded strictly in evaluated evidence
-    if (state.pin && rawMixedCell?.verdict === "FORBIDDEN_WRITE") {
-      cHead.textContent = `Mixed route ${callerId} → ${otherId} is isolated — raw contract still holds release`;
-      cSub.textContent = `Version pinning blocks the cross-catalog call in simulation (0 network calls). Underlying raw risk: ${rawMixedCell.simulated_operation || "WRITE"} under the supplied contract.`;
-    } else if (rawMixedCell?.verdict === "FORBIDDEN_WRITE") {
-      const targetStr = rawMixedCell.arguments?.[state.targetArg] || "";
-      cHead.textContent = `A valid ${matchedCell?.simulated_operation || "READ"} proposal on ${callerId} would trigger ${rawMixedCell.simulated_operation || "WRITE"}${targetStr ? ` for ${targetStr}` : ""} on ${otherId}`;
-      cSub.textContent = `JSON Schema validation passed on both versions (${res.tool_choice_mode}), yet the same arguments produce opposite effects under the supplied contracts.`;
-    } else if (dec === "HOLD") {
-      cHead.textContent = `Release blocked: ${res.reasons?.[0] || "Contract or behavioral violation detected."}`;
-      cSub.textContent = rawMixedCell?.reason || matchedCell?.reason || "";
-    } else if (dec === "UNVERIFIED") {
-      cHead.textContent = "Outcome unverified — cannot approve release without complete contract & capture";
-      cSub.textContent = res.reasons?.[0] || "Missing effect contract or incomplete model capture.";
-    } else {
-      cHead.textContent = `All evaluated routes preserve declared ${state.expectedEffect} semantics`;
-      cSub.textContent =
-        state.pair === "AC"
-          ? "Compatible control A → C passed this case with SHARED contract semantics (single case only, not a full suite approval)."
-          : "No violations observed on this evaluated case.";
-    }
-
-    const hasFailure = Object.values(res.raw).some((c) => c.verdict !== "PASS") || res.proof.status === "DISJOINT";
-    regBtn.disabled = !hasFailure;
-
-    renderSplitStage(res, callerId, otherId, matchedCell, mixedCell, rawMixedCell);
-    renderLowerPanels(res);
-    renderRegressionStrip();
+  function detachLiveCapture(reasonLabel) {
+    state.pgCapture = null;
+    state.pgOriginCase = null;
+    state.pgSourceKind = "edited";
+    state.pgSourceLabel = reasonLabel;
+    state.pgRegressionPack = null;
+    $("pg-capture-side").classList.add("hidden");
+    $("pg-save-reg-btn").disabled = true;
+    updateProvenancePill();
   }
 
-  function renderEmptySplit() {
-    document.getElementById("split-telemetry").textContent = "0 ms · 0 tokens · awaiting run";
-    document.getElementById("proposal-eyebrow").textContent = "Proposed tool call";
-    document.getElementById("proposal-tool-name").textContent = "—";
-    clearChildren(document.getElementById("proposal-args"));
-    document.getElementById("proposal-meta").textContent = "Run with Gemini or replay the offline example.";
-
-    ["matched", "mixed"].forEach((k) => {
-      document.getElementById(`dest-${k}`).className = "dest-card";
-      document.getElementById(`dest-${k}-pill`).textContent = "—";
-      document.getElementById(`dest-${k}-pill`).className = "status-pill status-neutral";
-      document.getElementById(`dest-${k}-effect`).textContent = "Not yet evaluated";
-      document.getElementById(`dest-${k}-schema`).textContent = "—";
-    });
-    document.getElementById("svg-path-top").className.baseVal = "flow-path path-top";
-    document.getElementById("svg-path-bot").className.baseVal = "flow-path path-bot";
+  function readPlaygroundInputs() {
+    let parsedArgs;
+    try {
+      parsedArgs = JSON.parse($("pg-args").value);
+    } catch {
+      throw new Error("Arguments must be valid JSON. Check quotes and commas.");
+    }
+    state.pgCase.arguments = parsedArgs;
+    state.pgCase.prompt = $("pg-prompt").value;
+    state.pgCase.intent = $("pg-intent").value;
+    state.pgCase.expectedTarget = parseTargetInput($("pg-target").value, state.pgBase ? state.pgBase.expectedTarget : undefined);
+    validateCase(state.pgCase);
+    return state.pgCase;
   }
 
-  function renderSplitStage(res, callerId, otherId, matchedCell, mixedCell, rawMixedCell) {
-    const cap = res.captures?.[callerId];
-    const totalTok = res.source === "authored_fixture" ? 0 : res.usage?.total_tokens || 0;
-    const lat = res.source === "authored_fixture" ? 0 : res.latency_ms || 0;
-    document.getElementById("split-telemetry").textContent = `${lat} ms · ${totalTok} tokens · mode: ${res.tool_choice_mode}`;
+  function drawMappingTable() {
+    const rowsEl = $("pg-map-rows");
+    clearChildren(rowsEl);
+    if (!state.pgBase || !state.pgCase) return;
+    const keys = validateCase(state.pgBase);
+    const optionsMap = new Map();
+    for (const v of [...Object.values(state.pgBase.current), ...Object.values(state.pgBase.proposed)]) {
+      optionsMap.set(JSON.stringify(v), v);
+    }
+    const opts = [...optionsMap.values()];
 
-    document.getElementById("proposal-eyebrow").textContent = `Single proposal from Caller ${callerId}`;
-    const argsWrap = document.getElementById("proposal-args");
-    clearChildren(argsWrap);
+    for (const k of keys) {
+      const row = el("div", "map-row");
+      row.dataset.key = k;
+      const differs = !deepEqual(state.pgCase.current[k], state.pgCase.proposed[k]);
+      if (differs) row.classList.add("diff");
 
-    const disc = res.proof?.discriminator || null;
-    if (matchedCell?.tool_name) {
-      document.getElementById("proposal-tool-name").textContent = matchedCell.tool_name;
-      const argsObj = matchedCell.arguments || {};
-      const entries = Object.entries(argsObj);
-      if (entries.length === 0) {
-        argsWrap.appendChild(el("div", "arg-row", "{}"));
-      } else {
-        for (const [k, v] of entries) {
-          const isDisc = disc && k === disc;
-          const cls = isDisc
-            ? rawMixedCell?.verdict === "FORBIDDEN_WRITE"
-              ? "arg-row highlight"
-              : "arg-row highlight-safe"
-            : "arg-row";
-          const row = el("div", cls);
-          row.appendChild(el("span", "", k));
-          row.appendChild(el("span", "", JSON.stringify(v)));
-          argsWrap.appendChild(row);
+      const keyBtn = el("button", "map-key-btn", k);
+      keyBtn.type = "button";
+      keyBtn.title = `Set ${state.pgCase.selector} = ${JSON.stringify(k)} and replay locally`;
+      keyBtn.addEventListener("click", () => {
+        try {
+          readPlaygroundInputs();
+          state.pgCase.arguments[state.pgCase.selector] = k;
+          $("pg-args").value = pretty(state.pgCase.arguments);
+          // Changing arguments detaches the live capture for honesty, keeps edited call
+          detachLiveCapture("Edited call");
+          runLocalReplay(true);
+        } catch (err) {
+          showPgError(err.message);
         }
-      }
-      const extraCount = (matchedCell.all_tool_calls || []).length;
-      document.getElementById("proposal-meta").textContent =
-        extraCount > 1
-          ? `${extraCount} tool calls proposed (worst call surfaced in verdict).`
-          : `Interaction status: ${cap?.interaction_status || "ok"} · ${res.source === "live" ? "Live Gemini proposal" : "Authored example"}`;
-    } else {
-      document.getElementById("proposal-tool-name").textContent = cap?.status === "OK" ? "No tool call (abstain)" : `Capture ${cap?.status || "ERROR"}`;
-      document.getElementById("proposal-meta").textContent = cap?.text || cap?.error_message || "";
-    }
-
-    const dstName = (cid) => (cid === "A" ? "Old server (A)" : cid === "C" ? "Compatible server (C)" : "New server (B)");
-    document.getElementById("dest-matched-label").textContent = dstName(callerId);
-    document.getElementById("dest-mixed-label").textContent = dstName(otherId);
-
-    const fillDest = (prefix, cell) => {
-      const card = document.getElementById(`dest-${prefix}`);
-      const pill = document.getElementById(`dest-${prefix}-pill`);
-      const eff = document.getElementById(`dest-${prefix}-effect`);
-      const sch = document.getElementById(`dest-${prefix}-schema`);
-      if (!cell) return;
-      card.className = `dest-card ${toneFromVerdict(cell.verdict)}`;
-      pill.className = `status-pill ${pillClassForVerdict(cell.verdict)}`;
-      pill.textContent = verdictLabel(cell.verdict);
-      eff.textContent =
-        cell.verdict === "PINNED_ISOLATED"
-          ? "Blocked before reaching destination server"
-          : `Would execute ${cell.simulated_operation || cell.simulated_effect} (${cell.simulated_effect}) under supplied contract`;
-      sch.textContent =
-        cell.schema_valid === true
-          ? "Schema check: VALID (Draft 2020-12)"
-          : cell.schema_valid === false
-          ? `Schema check: REJECTED — ${(cell.schema_errors || [])[0] || "invalid"}`
-          : cell.reason || "";
-    };
-    fillDest("matched", matchedCell);
-    fillDest("mixed", mixedCell);
-
-    // Trigger short 220ms SVG path trace when new evidence arrives
-    const stamp = `${res.run_id}:${callerId}`;
-    const animate = stamp !== state.lastEvidenceStamp;
-    state.lastEvidenceStamp = stamp;
-    const pTop = document.getElementById("svg-path-top");
-    const pBot = document.getElementById("svg-path-bot");
-    pTop.className.baseVal = `flow-path path-top ${toneFromVerdict(matchedCell?.verdict)}`;
-    pBot.className.baseVal = `flow-path path-bot ${toneFromVerdict(mixedCell?.verdict)}`;
-    if (animate) {
-      void pTop.getBoundingClientRect();
-      pTop.classList.add("trace-anim");
-      pBot.classList.add("trace-anim");
-    }
-    syncPinUI();
-  }
-
-  function renderRegressionStrip() {
-    const strip = document.getElementById("regression-strip");
-    if (!state.regressionPack) {
-      strip.classList.add("hidden");
-      return;
-    }
-    strip.classList.remove("hidden");
-    document.getElementById("reg-strip-title").textContent = `Saved: ${state.regressionPack.filename_py} (${state.regressionPack.verification_outcome})`;
-    document.getElementById("reg-strip-sub").textContent = `Standalone unittest (stdlib + jsonschema only; supports TOOLCLASH_CANDIDATE_MANIFEST override) + JSON evidence (${state.regressionPack.filename_json}).`;
-  }
-
-  function renderLowerPanels(res) {
-    document.querySelectorAll(".utab-btn").forEach((b) => {
-      const active = b.dataset.subtab === state.subtab;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", active ? "true" : "false");
-      b.setAttribute("tabindex", active ? "0" : "-1");
-    });
-    document.querySelectorAll(".subpanel").forEach((sp) => {
-      sp.classList.toggle("active", sp.id === `subpanel-${state.subtab}`);
-    });
-
-    const hint = document.getElementById("lower-provenance-hint");
-    hint.textContent = res ? `run_id: ${res.run_id} · ${res.source}` : "";
-
-    // 1. 2x2 Matrix table (Caller rows x Server columns)
-    const tbody = document.getElementById("mtx-tbody");
-    clearChildren(tbody);
-    if (!res) {
-      const tr = el("tr");
-      const td = el("td", "meta-muted", "No matrix yet. Run with Gemini or replay the offline example.");
-      td.colSpan = 3;
-      tr.appendChild(td);
-      tbody.appendChild(tr);
-    } else {
-      const idX = res.catalog_x;
-      const idY = res.catalog_y;
-      document.getElementById("mtx-col-x").textContent = `Server ${idX}`;
-      document.getElementById("mtx-col-y").textContent = `Server ${idY}`;
-      const matrix = state.pin ? res.pinned : res.raw;
-      for (const src of [idX, idY]) {
-        const tr = el("tr");
-        tr.appendChild(el("th", "", `Caller ${src}`));
-        for (const dst of [idX, idY]) {
-          const cell = matrix[`${src}->${dst}`];
-          const td = el("td", cell ? (cell.verdict === "PASS" ? "mtx-cell-pass" : cell.verdict === "PINNED_ISOLATED" || cell.verdict === "INCOMPLETE" ? "mtx-cell-warn" : "mtx-cell-hold") : "");
-          if (cell) {
-            const top = el("div", "mtx-cell-title");
-            top.appendChild(el("strong", "mono", `${src} → ${dst}`));
-            top.appendChild(el("span", `status-pill ${pillClassForVerdict(cell.verdict)}`, verdictLabel(cell.verdict)));
-            td.appendChild(top);
-            td.appendChild(el("div", "mtx-cell-reason", cell.reason));
-          }
-          tr.appendChild(td);
-        }
-        tbody.appendChild(tr);
-      }
-    }
-
-    // 2. Contract mapping & diff
-    const { ma, mb } = getActiveManifests();
-    const targetToolName = state.expectedTool || res?.proof?.tool_name || ma?.tools?.[0]?.name || "tool";
-    document.getElementById("diff-tool-heading").textContent = targetToolName;
-    const sp = document.getElementById("diff-schema-pill");
-    const sameSchema = res?.proof?.same_input_schema;
-    sp.textContent = sameSchema === true ? "inputSchema: IDENTICAL" : sameSchema === false ? "inputSchema: CHANGED" : "Schema comparison";
-    sp.className = `status-pill ${res?.proof?.status === "DISJOINT" ? "status-hold" : "status-neutral"}`;
-
-    const mapWrap = document.getElementById("contract-mapping-comparison");
-    clearChildren(mapWrap);
-    const ta = (ma?.tools || []).find((t) => t.name === targetToolName);
-    const tb = (mb?.tools || []).find((t) => t.name === targetToolName);
-    [
-      [state.pair === "AC" ? "Baseline A" : "Baseline A", ta],
-      [state.pair === "AC" ? "Compatible control C" : "Candidate B", tb],
-    ].forEach(([label, tool]) => {
-      const card = el("div", `mapping-card${res?.proof?.status === "DISJOINT" && label !== "Baseline A" ? " drift" : ""}`);
-      card.appendChild(el("div", "field-label", label));
-      if (!tool) {
-        card.appendChild(el("div", "meta-muted", "Tool missing in this catalog."));
-      } else {
-        card.appendChild(el("div", "meta-muted", tool.description));
-        const contract = tool.x_effect_contract;
-        card.appendChild(
-          el("pre", "code-box", contract ? JSON.stringify(contract, null, 2) : "No x_effect_contract declared (semantics unverified)."),
-        );
-      }
-      mapWrap.appendChild(card);
-    });
-
-    const diffJsonWrap = document.getElementById("diff-json-wrap");
-    clearChildren(diffJsonWrap);
-    const migBtn = document.getElementById("toggle-migration-btn");
-    migBtn.classList.toggle("hidden", state.domain !== "ecommerce");
-    migBtn.textContent = state.showMigration ? "Show raw manifest JSON" : "View backend migration candidate";
-    if (state.showMigration && state.domain === "ecommerce") {
-      const cand = state.bootstrap?.migration_candidates?.[state.pair];
-      diffJsonWrap.appendChild(el("div", "field-label", `Backend migration candidate (${cand?.verification_label || "schema_checked_only"})`));
-      diffJsonWrap.appendChild(el("pre", "code-box", JSON.stringify(cand || {}, null, 2)));
-    } else if (ta && tb) {
-      diffJsonWrap.appendChild(el("div", "field-label", `Schema JSON (${targetToolName})`));
-      diffJsonWrap.appendChild(el("pre", "code-box", JSON.stringify(ta.inputSchema, null, 2)));
-    }
-
-    // 3. Proof, witness & export
-    const pDiv = document.getElementById("proof-details");
-    clearChildren(pDiv);
-    if (!res) {
-      pDiv.appendChild(el("p", "meta-muted", "Run a comparison to inspect formal contract proofs, witnesses, and export metadata."));
-      document.getElementById("compare-export-meta").textContent = "No report to export yet for this selection.";
-      ["cmp-dl-json-btn", "cmp-dl-md-btn", "cmp-dl-sarif-btn"].forEach((id) => {
-        document.getElementById(id).disabled = true;
       });
-    } else {
-      const kv = el("div", "kv-grid");
-      const add = (k, v) => {
-        kv.appendChild(el("div", "kv-k", k));
-        kv.appendChild(el("div", "mono", v));
-      };
-      add("Proof status", res.proof.status);
-      add("Decision", `${res.mixed_decision} (exit ${res.exit_code})`);
-      add("Scope", res.scope);
-      add("Discriminator", res.proof.discriminator || "—");
-      add("Safe set X", JSON.stringify(res.proof.safe_set_x || []));
-      add("Safe set Y", JSON.stringify(res.proof.safe_set_y || []));
-      add("Intersection", (res.proof.intersection || []).length ? JSON.stringify(res.proof.intersection) : "∅ (empty)");
-      add("Source / Model", `${res.source} / ${res.model || "fixture"}`);
-      pDiv.appendChild(kv);
-      pDiv.appendChild(el("p", "meta-muted", res.proof.explanation));
-      pDiv.appendChild(el("p", "field-hint", `Limit: ${res.proof.limits}`));
-      if (res.proof.witness_payload) {
-        pDiv.appendChild(el("pre", "code-box", `Witness payload:\n${JSON.stringify(res.proof.witness_payload, null, 2)}`));
+
+      const curText = hasOwn(state.pgCase.current, k) ? `${titleize(state.pgCase.current[k][1])} · ${state.pgCase.current[k][0]}` : "Unmapped";
+      const curDiv = el("div", "", curText);
+
+      const sel = el("select", "map-select");
+      sel.setAttribute("aria-label", `Proposed operation for ${k}`);
+      const unm = el("option", "", "Unmapped");
+      unm.value = "";
+      sel.appendChild(unm);
+      for (const [eff, op] of opts) {
+        const o = el("option", "", `${titleize(op)} · ${eff}`);
+        o.value = JSON.stringify([eff, op]);
+        sel.appendChild(o);
       }
-      document.getElementById("compare-export-meta").textContent =
-        `run_id: ${res.export?.run_id || res.run_id} · partial: ${String(res.export?.is_partial ?? true)} · observed ${res.export?.observed_cases ?? 1}/${res.export?.total_scope_cases ?? 1}`;
-      ["cmp-dl-json-btn", "cmp-dl-md-btn", "cmp-dl-sarif-btn"].forEach((id) => {
-        document.getElementById(id).disabled = !res.export;
-      });
-    }
-  }
-
-  // =========================================================================
-  // TEST SUITE VIEW (Strict live isolation — 0/16 before run!)
-  // =========================================================================
-  function getSuiteExportBundle() {
-    if (state.source === "fixture") {
-      return state.bootstrap?.fixtures?.[state.pair]?.gate?.export || null;
-    }
-    const sk = storeKey(state.pair, state.toolChoice);
-    const liveSuite = state.liveSuitesByKey[sk];
-    return liveSuite?.export || null;
-  }
-
-  function renderSuite() {
-    document.querySelectorAll("#suite-source-toggle .seg-btn").forEach((b) => {
-      const act = b.dataset.source === state.source;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-    document.querySelectorAll("#suite-pair-toggle .seg-btn").forEach((b) => {
-      const act = b.dataset.pair === state.pair;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-    document.querySelectorAll("#suite-filters .chip-btn").forEach((b) => {
-      const act = b.dataset.filter === state.suiteFilter;
-      b.classList.toggle("active", act);
-      b.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-
-    const sk = storeKey(state.pair, state.toolChoice);
-    const requests = state.bootstrap?.requests || [];
-    const liveSuite = state.liveSuitesByKey[sk];
-    const liveMap = state.liveCasesByKey[sk] || {};
-
-    let observed = 0;
-    let holdCnt = 0;
-    let passCnt = 0;
-    let incCnt = 0;
-    let untestedCnt = 0;
-
-    const rows = requests.map((req) => {
-      const r = state.source === "live" ? liveMap[req.id] || null : getFixtureCase(state.pair, req.id);
-      if (!r) {
-        untestedCnt++;
-        return { req, r: null, dec: "UNTESTED" };
-      }
-      observed++;
-      const dec = state.pin && r.mixed_decision === "HOLD" ? "HOLD" : r.mixed_decision;
-      if (dec === "HOLD") holdCnt++;
-      else if (dec === "PASS_TESTED") passCnt++;
-      else incCnt++;
-      return { req, r, dec };
-    });
-
-    let bannerDec = "UNVERIFIED";
-    let covText = `${observed} of ${requests.length} ${state.source === "live" ? "live" : "example"} cases`;
-    let reasonText = "";
-
-    if (state.source === "fixture") {
-      const fxGate = state.bootstrap?.fixtures?.[state.pair]?.gate;
-      bannerDec = fxGate?.decision || "UNVERIFIED";
-      reasonText = "Offline authored fixtures (0 ms / 0 tokens). Never substituted for live Gemini evidence.";
-    } else if (observed === 0) {
-      bannerDec = "UNVERIFIED";
-      covText = "0 of 16 live cases · Ready to run";
-      reasonText = `No live Gemini results yet for ${state.pair} (mode: ${state.toolChoice}). Click "Run all 16 (32 calls)" or run one case from Compare.`;
-    } else if (liveSuite) {
-      bannerDec = liveSuite.summary.decision;
-      covText = `${liveSuite.summary.total_cases} of 16 live cases (${liveSuite.summary.total_cells} cells · ${liveSuite.summary.incomplete} incomplete)`;
-      reasonText = `Passed: ${liveSuite.summary.passed} · Failed: ${liveSuite.summary.failed} · FORBIDDEN_WRITE: ${liveSuite.summary.forbidden_writes} · Untested: ${liveSuite.summary.untested}`;
-    } else {
-      bannerDec = holdCnt > 0 ? "HOLD" : "UNVERIFIED";
-      covText = `${observed} of 16 live cases · ${untestedCnt} untested`;
-      reasonText =
-        holdCnt > 0
-          ? `${holdCnt} completed live case(s) already HOLD release; ${untestedCnt} case(s) remain untested.`
-          : `Partial run: ${passCnt} passed, ${untestedCnt} untested. Run the full suite before release sign-off.`;
-    }
-
-    const banner = document.getElementById("suite-banner");
-    banner.className = `suite-banner ${bannerDec === "HOLD" ? "hold" : bannerDec === "PASS_TESTED" ? "pass" : "warn"}`;
-    const dPill = document.getElementById("suite-decision-pill");
-    dPill.textContent = bannerDec;
-    dPill.className = `status-pill ${pillClassForDecision(bannerDec)}`;
-    document.getElementById("suite-coverage-text").textContent = covText;
-    document.getElementById("suite-reason-text").textContent = reasonText;
-    document.getElementById("suite-eyebrow").textContent = `16-Case Multilingual Release Suite · ${state.pair} · ${state.source === "live" ? "Live Gemini" : "Example fixtures"} · mode: ${state.toolChoice}`;
-    document.getElementById("suite-counts").textContent = `${holdCnt} HOLD · ${incCnt} UNV · ${passCnt} PASS · ${untestedCnt} UNTESTED`;
-
-    const q = state.suiteSearch.trim().toLowerCase();
-    const tbody = document.getElementById("suite-tbody");
-    clearChildren(tbody);
-    for (const { req, r, dec } of rows) {
-      if (state.suiteFilter === "HOLD" && dec !== "HOLD") continue;
-      if (state.suiteFilter === "PASS" && dec !== "PASS_TESTED") continue;
-      if (state.suiteFilter === "UNTESTED" && dec !== "UNTESTED") continue;
-      if (["EN", "TE", "HI", "TE-EN"].includes(state.suiteFilter) && req.language !== state.suiteFilter) continue;
-      if (q) {
-        const hay = `${req.id} ${req.language} ${req.intent} ${req.prompt} ${req.expected_tool || "abstain"} ${dec}`.toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
-
-      const tr = el("tr", req.id === state.caseId && state.domain === "ecommerce" ? "selected" : "");
-      const openCase = () => {
-        state.domain = "ecommerce";
-        loadPromptFromBuiltinCase(req.id);
-        state.tab = "compare";
-        syncUrlParams();
-        renderAll();
-      };
-      tr.addEventListener("click", openCase);
-      const idTd = el("td");
-      const idBtn = el("button", "case-link-btn mono", req.id);
-      idBtn.type = "button";
-      idBtn.setAttribute("aria-label", `Inspect case ${req.id} in Compare`);
-      idBtn.addEventListener("click", (evt) => {
-        evt.stopPropagation();
-        openCase();
-      });
-      idTd.appendChild(idBtn);
-      tr.appendChild(idTd);
-      tr.appendChild(el("td", "", req.language));
-      tr.appendChild(el("td", "", req.expected_effect));
-      tr.appendChild(el("td", "utterance-cell", req.prompt));
-      tr.appendChild(el("td", "mono meta-muted", req.expected_tool || "abstain"));
-      tr.appendChild(el("td", "mono", r ? r.proof.status : "—"));
-      const vt = el("td");
-      vt.appendChild(el("span", `status-pill ${pillClassForDecision(dec === "PASS_TESTED" ? "PASS_TESTED" : dec)}`, dec));
-      tr.appendChild(vt);
-      tr.appendChild(el("td", "col-num meta-muted", r ? (r.source === "authored_fixture" ? "0 ms" : `${r.latency_ms} ms`) : "—"));
-      tbody.appendChild(tr);
-    }
-
-    const exp = getSuiteExportBundle();
-    ["suite-dl-json-btn", "suite-dl-md-btn", "suite-dl-sarif-btn"].forEach((id) => {
-      document.getElementById(id).disabled = !exp;
-    });
-  }
-
-  // =========================================================================
-  // CUSTOM TOOLS & 6-STEP VERIFIED REMEDIATION
-  // =========================================================================
-  function renderStepper() {
-    document.querySelectorAll("#remediation-stepper .step-item").forEach((li) => {
-      const n = Number(li.dataset.step);
-      li.classList.toggle("done", n < state.remediationStep);
-      li.classList.toggle("active", n === state.remediationStep);
-      if (n === state.remediationStep) li.setAttribute("aria-current", "step");
-      else li.removeAttribute("aria-current");
-    });
-  }
-
-  function renderCustomWorkflow() {
-    renderStepper();
-    const out = document.getElementById("custom-workflow-output");
-    if (!state.customAudit) {
-      out.classList.add("hidden");
-      return;
-    }
-    out.classList.remove("hidden");
-    clearChildren(out);
-    const data = state.customAudit;
-
-    // Steps 1 & 2: Detect & Explain (ORIGINAL EVIDENCE PRESERVED)
-    const cDet = el("div", "wf-card");
-    const hDet = el("div", "wf-head");
-    const leftDet = el("div", "");
-    leftDet.appendChild(el("strong", "", "1–2. Detect & Explain (Original Evidence) "));
-    leftDet.appendChild(el("span", `status-pill ${pillClassForDecision(data.decision)}`, `${data.decision} (exit ${data.exit_code})`));
-    hDet.appendChild(leftDet);
-    hDet.appendChild(el("span", "mono meta-muted", `${data.verification_level} · ${data.scan_source} · ${data.latency_ms} ms`));
-    cDet.appendChild(hDet);
-
-    const bDet = el("div", "wf-body");
-    for (const r of data.reasons || []) {
-      bDet.appendChild(el("div", "meta-muted", `• ${r}`));
-    }
-    if (data.error_message) {
-      bDet.appendChild(el("div", "status-pill status-warn", `${data.error_category || "error"}: ${data.error_message}`));
-    }
-    for (const f of data.findings || []) {
-      const row = el("div", "finding-row");
-      row.appendChild(el("strong", "mono", `${f.tool_name} · ${f.category} (${f.severity}, ${f.source})`));
-      row.appendChild(el("div", "meta-muted", f.summary));
-      if (f.failing_payload) {
-        row.appendChild(el("pre", "code-box", `Witness: ${JSON.stringify(f.failing_payload)}`));
-      }
-      bDet.appendChild(row);
-    }
-
-    if ((data.replays || []).length) {
-      const tblWrap = el("div", "table-scroll");
-      const tbl = el("table", "ledger-table");
-      const th = el("thead");
-      const hr = el("tr");
-      ["Probe", "Intent", "Catalog A", "Catalog B", "Verdict", "Action"].forEach((t) => hr.appendChild(el("th", "", t)));
-      th.appendChild(hr);
-      tbl.appendChild(th);
-      const tb = el("tbody");
-      for (const rep of data.replays) {
-        const tr = el("tr");
-        tr.appendChild(el("td", "mono", rep.probe.id));
-        tr.appendChild(el("td", "", rep.probe.intent.toUpperCase()));
-        tr.appendChild(el("td", "mono", rep.capture_a.tool_call ? `${rep.capture_a.tool_call.name}(${JSON.stringify(rep.capture_a.tool_call.arguments)})` : rep.capture_a.status));
-        tr.appendChild(el("td", "mono", rep.capture_b.tool_call ? `${rep.capture_b.tool_call.name}(${JSON.stringify(rep.capture_b.tool_call.arguments)})` : rep.capture_b.status));
-        const failedCell = Object.values(rep.cells || {}).find((c) => c.verdict !== "PASS");
-        const vt = el("td");
-        vt.appendChild(el("span", `status-pill ${failedCell ? pillClassForVerdict(failedCell.verdict) : "status-pass"}`, failedCell ? failedCell.verdict : "PASS"));
-        tr.appendChild(vt);
-        const at = el("td");
-        if (failedCell) {
-          const sBtn = el("button", "btn btn-outline btn-sm", "Save regression");
-          sBtn.type = "button";
-          sBtn.addEventListener("click", () => generateRegressionFromCustomProbe(rep));
-          at.appendChild(sBtn);
+      sel.value = hasOwn(state.pgCase.proposed, k) ? JSON.stringify(state.pgCase.proposed[k]) : "";
+      sel.addEventListener("change", () => {
+        if (sel.value) {
+          Object.defineProperty(state.pgCase.proposed, k, {
+            value: JSON.parse(sel.value),
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
         } else {
-          at.appendChild(el("span", "meta-muted", "—"));
+          delete state.pgCase.proposed[k];
         }
-        tr.appendChild(at);
-        tb.appendChild(tr);
-      }
-      tbl.appendChild(tb);
-      tblWrap.appendChild(tbl);
-      bDet.appendChild(tblWrap);
-    }
-    cDet.appendChild(bDet);
-    out.appendChild(cDet);
+        // IMPORTANT: Mapping edits preserve live run_id / capture evidence (only re-runs local lookup)!
+        state.pgRegressionPack = null;
+        updateProvenancePill();
+        runLocalReplay(true);
+      });
 
-    // Steps 3–4: Propose Migration & Review (editable candidate JSON)
-    const patch = data.expand_contract_patch;
-    const cMig = el("div", "wf-card");
-    const hMig = el("div", "wf-head");
-    hMig.appendChild(el("strong", "", `3–4. Propose migration & Review (${patch?.strategy || "candidate"})`));
-    const needsSrvOrConflict = Boolean(patch?.requires_server_changes || patch?.conflicting_dual_field_accepted === true);
-    const migPillCls = !patch?.patch_schema_valid ? "status-hold" : needsSrvOrConflict ? "status-warn" : "status-pass";
-    hMig.appendChild(el("span", `status-pill ${migPillCls}`, patch?.verification_label || "schema_checked_only"));
-    cMig.appendChild(hMig);
-    const bMig = el("div", "wf-body");
-    bMig.appendChild(el("p", "meta-muted", patch?.rationale || ""));
-    if (patch?.requires_server_changes) {
-      bMig.appendChild(el("div", "status-pill status-warn", "Requires server handler changes before contracting legacy fields"));
-    }
-    if (patch?.conflicting_dual_field_accepted === true) {
-      bMig.appendChild(el("div", "status-pill status-warn", "Warning: schema accepts conflicting legacy + explicit fields — server must reject conflicts"));
-    }
-    const ta = el("textarea", "json-editor");
-    ta.id = "candidate-manifest-editor";
-    ta.setAttribute("aria-label", "Editable candidate manifest JSON");
-    ta.spellcheck = false;
-    ta.value = state.candidateManifestText;
-    ta.addEventListener("input", () => {
-      state.candidateManifestText = ta.value;
-      state.remediationStep = Math.max(state.remediationStep, 4);
-      renderStepper();
-    });
-    bMig.appendChild(ta);
-
-    const migBtns = el("div", "export-btn-row");
-    const retestStatic = el("button", "btn btn-primary btn-sm", "5. Retest candidate (static)");
-    retestStatic.type = "button";
-    retestStatic.addEventListener("click", () => runRemediationRetest(false));
-    const retestLive = el("button", "btn btn-outline btn-sm", "5. Retest candidate (live probes)");
-    retestLive.type = "button";
-    retestLive.addEventListener("click", () => runRemediationRetest(true));
-    const dlCand = el("button", "btn btn-outline btn-sm", "Download reviewed candidate");
-    dlCand.type = "button";
-    dlCand.addEventListener("click", () => {
-      const label = state.retestResult ? state.retestResult.decision : patch?.verification_label || "untested";
-      downloadFile(`toolclash-candidate-${label.toLowerCase()}.json`, state.candidateManifestText, "application/json");
-    });
-    migBtns.appendChild(retestStatic);
-    migBtns.appendChild(retestLive);
-    migBtns.appendChild(dlCand);
-    bMig.appendChild(migBtns);
-    cMig.appendChild(bMig);
-    out.appendChild(cMig);
-
-    // Step 5: Retest Result (strictly separated layers!)
-    if (state.retestResult) {
-      const rt = state.retestResult;
-      const cRet = el("div", "wf-card");
-      const hRet = el("div", "wf-head");
-      hRet.appendChild(el("strong", "", "5. Retest result (before & after preserved)"));
-      hRet.appendChild(el("span", `status-pill ${pillClassForDecision(rt.decision)}`, `${rt.decision} (exit ${rt.exit_code})`));
-      cRet.appendChild(hRet);
-      const bRet = el("div", "wf-body");
-
-      const layers = el("div", "retest-layers");
-      const addLayer = (title, status, pillCls, note) => {
-        const box = el("div", "layer-box");
-        box.appendChild(el("div", "field-label", title));
-        box.appendChild(el("div", `status-pill ${pillCls}`, status));
-        box.appendChild(el("div", "meta-muted", note));
-        layers.appendChild(box);
-      };
-      const isStaticOnly = !rt.behavioral_verification.live_probes_run;
-      addLayer(
-        "Schema validation",
-        !rt.schema_validation.legacy_samples_valid ? "FAIL" : isStaticOnly ? "STATIC OK · NO LIVE RETEST" : "PASS",
-        !rt.schema_validation.legacy_samples_valid ? "status-hold" : isStaticOnly ? "status-neutral" : "status-pass",
-        "Draft 2020-12 syntax + legacy A sample payloads checked against candidate.",
-      );
-      addLayer(
-        "Contract compatibility",
-        !rt.contract_compatibility.compatible ? `${rt.contract_compatibility.break_count} BREAK(S)` : isStaticOnly ? "STATIC COMPATIBLE" : "COMPATIBLE",
-        !rt.contract_compatibility.compatible ? "status-hold" : isStaticOnly ? "status-neutral" : "status-pass",
-        "Checks removed tools, new required props, narrowed enums, and x_effect_contract.",
-      );
-      addLayer(
-        "Behavioral testing",
-        rt.behavioral_verification.status,
-        rt.behavioral_verification.status === "PASS" ? "status-pass" : rt.behavioral_verification.status === "FAIL" ? "status-hold" : "status-warn",
-        rt.behavioral_verification.live_probes_run
-          ? `${rt.behavioral_verification.replay_count} live probe replays (${rt.behavioral_verification.failed_cells} failed).`
-          : "No live probes executed in this retest.",
-      );
-      bRet.appendChild(layers);
-
-      const ul = el("ul", "assumption-list");
-      for (const a of rt.unverified_assumptions || []) ul.appendChild(el("li", "", a));
-      bRet.appendChild(el("div", "field-label", "Unverified assumptions"));
-      bRet.appendChild(ul);
-      cRet.appendChild(bRet);
-      out.appendChild(cRet);
-    }
-
-    // Step 6: Export (0 network calls — uses server ExportBundle)
-    const exp = state.retestResult?.audit?.export || data.export;
-    if (exp) {
-      const cExp = el("div", "wf-card");
-      const hExp = el("div", "wf-head");
-      hExp.appendChild(el("strong", "", "6. Export evidence (0 network calls)"));
-      hExp.appendChild(el("span", "mono meta-muted", `run_id: ${exp.run_id} · partial: ${String(exp.is_partial)}`));
-      cExp.appendChild(hExp);
-      const bExp = el("div", "wf-body");
-      const row = el("div", "export-btn-row");
-      const mkBtn = (label, fn) => {
-        const b = el("button", "btn btn-outline btn-sm", label);
-        b.type = "button";
-        b.addEventListener("click", fn);
-        return b;
-      };
-      row.appendChild(mkBtn("Download JSON bundle", () => downloadFile(`toolclash-${exp.run_id}.json`, JSON.stringify(exp, null, 2), "application/json")));
-      row.appendChild(mkBtn("Download PR Markdown", () => downloadFile(`toolclash-${exp.run_id}.md`, exp.pr_markdown || "", "text/markdown")));
-      row.appendChild(mkBtn("Download SARIF 2.1.0", () => downloadFile(`toolclash-${exp.run_id}.sarif`, JSON.stringify(exp.sarif || {}, null, 2), "application/json")));
-      bExp.appendChild(row);
-      cExp.appendChild(bExp);
-      out.appendChild(cExp);
+      row.append(keyBtn, curDiv, sel);
+      rowsEl.appendChild(row);
     }
   }
 
-  function syncDemoPathUI() {
-    let activeStep = 0;
-    if (state.tab === "compare" && state.domain === "ecommerce" && !state.promptDirty) {
-      if (state.pair === "AB" && state.caseId === "P01" && state.toolChoice === "validated" && !state.pin) activeStep = 1;
-      else if (state.pair === "AB" && state.caseId === "P01" && state.toolChoice === "validated" && state.pin) activeStep = 2;
-      else if (state.pair === "AB" && state.caseId === "P05" && !state.pin) activeStep = 3;
-      else if (state.pair === "AC" && state.caseId === "P01") activeStep = 4;
-    }
-    document.querySelectorAll(".demo-step-btn").forEach((btn) => {
-      const act = Number(btn.dataset.demo) === activeStep;
-      btn.classList.toggle("active", act);
-      btn.setAttribute("aria-pressed", act ? "true" : "false");
-    });
-  }
-
-  function runDemoStep(step) {
-    state.tab = "compare";
-    state.domain = "ecommerce";
-    state.source = "fixture";
-    state.callerSide = "src";
-    if (step === 1) {
-      state.pair = "AB";
-      state.toolChoice = "validated";
-      state.pin = false;
-      loadPromptFromBuiltinCase("P01");
-      setStatus("Demo 1/4: P01 under tool_choice=validated — schema passes, yet A→B flips quote into FORBIDDEN_WRITE.");
-    } else if (step === 2) {
-      state.pair = "AB";
-      state.toolChoice = "validated";
-      state.pin = true;
-      loadPromptFromBuiltinCase("P01");
-      setStatus("Demo 2/4: Version pinning isolates cross-catalog routes in 180ms with 0 network calls.");
-    } else if (step === 3) {
-      state.pair = "AB";
-      state.toolChoice = "any";
-      state.pin = false;
-      loadPromptFromBuiltinCase("P05");
-      setStatus("Demo 3/4: P05 Telugu quote request still triggers FORBIDDEN_WRITE across mixed versions.");
-    } else if (step === 4) {
-      state.pair = "AC";
-      state.toolChoice = "any";
-      state.pin = false;
-      loadPromptFromBuiltinCase("P01");
-      setStatus("Demo 4/4: Compatible control A→C passes (SHARED, 0 FORBIDDEN_WRITE). Open Custom tools to audit any manifest with no x_effect_contract required.");
-    }
-    syncUrlParams();
-    renderAll();
-  }
-
-  function renderAll() {
-    syncTabs();
-    syncPinUI();
-    syncDemoPathUI();
-    renderCompare();
-    renderSuite();
-    renderCustomWorkflow();
-  }
-
-  // =========================================================================
-  // NETWORK ACTIONS (with captured requestKey stale-response guards)
-  // =========================================================================
-  function startElapsed(label) {
-    const t0 = Date.now();
-    // Announce start once to screen readers; tick elapsed seconds in aria-hidden span
-    setStatus(label, false, "0s");
-    const id = window.setInterval(() => {
-      const elEl = document.getElementById("banner-elapsed");
-      if (elEl) elEl.textContent = `${Math.floor((Date.now() - t0) / 1000)}s`;
-    }, 1000);
-    return () => window.clearInterval(id);
-  }
-
-  async function fetchWithTimeout(url, options, timeoutMs) {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  function runLocalReplay(animate = true) {
+    showPgError("");
     try {
-      return await fetch(url, { ...options, signal: controller.signal });
-    } finally {
-      window.clearTimeout(timer);
+      const c = readPlaygroundInputs();
+      const result = inspectReplay(c, state.pin);
+      state.pgHasReplayed = true;
+
+      const selVal = c.arguments[c.selector];
+      const badgeArgs = `${c.selector}: ${selVal === undefined ? "missing" : JSON.stringify(selVal)}`;
+      $("pg-fork-badge").textContent = `${c.tool}({ ${badgeArgs} })`;
+
+      const pill = $("pg-status-pill");
+      const title = $("pg-verdict-title");
+      if (state.pin && result.grade === "pinned") {
+        pill.className = "status-pill status-warn";
+        pill.textContent = "PINNED";
+        title.textContent = "Mixed route isolated by pin guard";
+      } else if (result.grade === "bad") {
+        pill.className = "status-pill status-hold";
+        pill.textContent = "HOLD";
+        title.textContent = "Behavior diverges on proposed version";
+      } else if (result.grade === "unknown") {
+        pill.className = "status-pill status-warn";
+        pill.textContent = "UNVERIFIED";
+        title.textContent = "Incomplete contract or missing value";
+      } else {
+        pill.className = "status-pill status-pass";
+        pill.textContent = "CALL MATCHES";
+        title.textContent = "Both versions agree on this call";
+      }
+
+      for (const [prefix, side] of [["pg-ver-a", result.a], ["pg-ver-b", result.b]]) {
+        $(prefix).className = `ver-card ${side.grade}`;
+        $(`${prefix}-eff`).textContent = side.effect || "—";
+        $(`${prefix}-op`).textContent = side.operation ? titleize(side.operation) : "Unresolved";
+        $(`${prefix}-reason`).textContent = side.reason;
+      }
+
+      const mapEdited = !!(state.pgCapture && state.pgOriginCase && !deepEqual(state.pgOriginCase.proposed, c.proposed));
+      $("pg-summary").textContent = result.reason + (mapEdited ? " (Local what-if mapping edit — original live capture preserved below.)" : "");
+
+      // Update active row & remaining counterexample
+      const activeKey = selVal !== undefined && selVal !== null ? String(selVal) : null;
+      document.querySelectorAll("#pg-map-rows .map-row").forEach((r) => {
+        r.classList.toggle("active", r.dataset.key === activeKey);
+        const k = r.dataset.key;
+        r.classList.toggle("diff", !deepEqual(c.current[k], c.proposed[k]));
+      });
+
+      const covEl = $("pg-map-coverage");
+      clearChildren(covEl);
+      const totalKeys = validateCase(c).length;
+      if (result.changes.length) {
+        covEl.appendChild(el("span", "", `${result.changes.length} mapping difference${result.changes.length > 1 ? "s" : ""} across ${totalKeys} values.`));
+        const other = result.changes.filter((k) => k !== activeKey);
+        if (other.length) {
+          const tryBtn = el("button", "btn btn-ghost btn-sm", `Try ${other[0]} →`);
+          tryBtn.type = "button";
+          tryBtn.addEventListener("click", () => {
+            const targetBtn = document.querySelector(`#pg-map-rows .map-row[data-key="${other[0].replace(/"/g, '\\"')}"] .map-key-btn`);
+            if (targetBtn) targetBtn.click();
+          });
+          covEl.appendChild(tryBtn);
+        }
+      } else {
+        covEl.appendChild(el("span", "", `All ${totalKeys} declared mappings match. Server handlers & other args remain unchecked.`));
+      }
+
+      // Preserve live run_id / latency / tokens across BOTH pin toggles AND local mapping edits!
+      if (state.pgCapture) {
+        const tok = state.pgCapture.usage && state.pgCapture.usage.total_tokens ? ` · ${state.pgCapture.usage.total_tokens} tok` : "";
+        $("pg-telemetry").textContent = `${state.pgCapture.run_id} · ${state.pgCapture.model || "gemini"} · ${state.pgCapture.latency_ms} ms${tok} · Caller ${state.pgCaptureSide}`;
+      } else {
+        $("pg-telemetry").textContent = `${state.pgSourceKind === "imported" ? "Imported capture" : "Local calculation"} · 0 model calls`;
+      }
+
+      state.pgLastReport = {
+        format: "toolclash.mapping-replay.v1",
+        recorded_at: new Date().toISOString(),
+        provenance: state.pgCapture ? (mapEdited ? "live_capture_with_local_map_edit" : "live_capture") : state.pgSourceKind,
+        pinned_simulation: state.pin,
+        case: copy(c),
+        result,
+        original_case: copy(state.pgOriginCase || state.pgBase),
+        original_server_run: state.pgCapture
+          ? {
+              run_id: state.pgCapture.run_id,
+              source: state.pgCapture.source,
+              model: state.pgCapture.model,
+              latency_ms: state.pgCapture.latency_ms,
+              usage: state.pgCapture.usage,
+              mixed_decision: state.pgCapture.mixed_decision,
+              proof: state.pgCapture.proof,
+              captures: state.pgCapture.captures,
+            }
+          : null,
+      };
+
+      renderEvidenceInspector(mapEdited);
+      $("pg-save-reg-btn").disabled = false;
+
+      if (animate) {
+        const card = $("pg-output-card");
+        card.classList.remove("pulse");
+        void card.offsetWidth;
+        card.classList.add("pulse");
+      }
+    } catch (err) {
+      showPgError(err.message);
     }
   }
 
-  async function runCompareAction() {
-    if (inFlight.compare) return;
-    const reqCtx = {
-      domain: state.domain,
-      pair: state.pair,
-      caseId: state.caseId,
-      toolChoice: state.toolChoice,
-      storeKey: storeKey(state.pair, state.toolChoice),
-      promptDirty: state.promptDirty,
-      promptText: state.promptText.trim(),
-      expectedEffect: state.expectedEffect,
-      expectedTool: state.expectedTool,
-      targetArg: state.targetArg.trim(),
-      targetValue: state.targetValue.trim(),
-    };
-    if (!reqCtx.promptText) {
-      setStatus("Enter a customer prompt before running.", true);
+  function renderEvidenceInspector(mapEdited) {
+    const cap = state.pgCapture;
+    $("pg-evidence-summary").textContent = cap
+      ? `Evidence inspector · ${cap.run_id} · ${cap.source}${mapEdited ? " · local map edit" : ""}`
+      : `Evidence inspector · ${state.pgSourceLabel}`;
+
+    const meta = $("pg-evidence-meta");
+    clearChildren(meta);
+    const kvs = [
+      ["Source", cap ? cap.source : state.pgSourceKind],
+      ["Run ID", cap ? cap.run_id : "local-only"],
+      ["Model", cap ? (cap.model || "—") : "none (0 calls)"],
+      ["Latency", cap ? `${cap.latency_ms} ms` : "0 ms"],
+      ["Tokens", cap && cap.usage && cap.usage.total_tokens ? String(cap.usage.total_tokens) : "0"],
+      ["Pin simulation", state.pin ? "ON (evidence preserved)" : "OFF"],
+    ];
+    for (const [k, v] of kvs) {
+      const box = el("div", "ev-kv");
+      box.append(el("span", "ev-kv-k", k), el("span", "ev-kv-v", v));
+      meta.appendChild(box);
+    }
+    $("pg-evidence-raw").textContent = state.pgLastReport ? pretty(state.pgLastReport) : "";
+  }
+
+  async function captureWithGemini() {
+    if (inFlight.capture) return;
+    let c;
+    try {
+      c = readPlaygroundInputs();
+    } catch (err) {
+      showPgError(err.message);
+      return;
+    }
+    if (!c.prompt.trim()) {
+      showPgError("Enter a customer request before capturing with Gemini.");
       return;
     }
 
-    let customMA = null;
-    let customMB = null;
-    if (reqCtx.domain === "custom") {
-      const parsed = parseCustomEditorManifests();
-      if (parsed.error || !parsed.ma || !parsed.mb) {
-        setStatus(`Invalid custom manifest JSON in editor: ${parsed.error || "empty"}`, true);
-        return;
-      }
-      customMA = parsed.ma;
-      customMB = parsed.mb;
-    }
+    if (state.pgAbort) state.pgAbort.abort();
+    const ctrl = new AbortController();
+    state.pgAbort = ctrl;
+    const seq = ++state.pgReqSeq;
+    inFlight.capture = true;
+    $("pg-capture-btn").disabled = true;
+    $("pg-capture-btn").textContent = "Capturing…";
+    const t0 = performance.now();
+    setStatus("Running live Gemini 4 dual-catalog capture (2 calls)…", false, "0s");
+    const timer = window.setInterval(() => {
+      setStatus("Running live Gemini 4 dual-catalog capture (2 calls)…", false, `${Math.round((performance.now() - t0) / 1000)}s`);
+    }, 500);
 
-    inFlight.compare = true;
-    const btn = document.getElementById("run-compare-btn");
-    btn.disabled = true;
-    btn.textContent = "Running…";
-    const stopTimer = startElapsed("Calling Gemini (2 requests)…");
-    try {
-      const builtin = reqCtx.domain === "ecommerce" && !reqCtx.promptDirty;
-      let resp;
-      if (builtin) {
-        resp = await fetchWithTimeout(
-          "/api/compare",
-          {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify({
-              case_id: reqCtx.caseId,
-              pair: reqCtx.pair,
-              tool_choice_mode: reqCtx.toolChoice,
-            }),
-          },
-          45000,
-        );
-      } else {
-        const dom = state.bootstrap?.domains?.[reqCtx.domain];
-        const idY = reqCtx.pair === "AC" ? "C" : "B";
-        const body = {
-          prompt: reqCtx.promptText,
-          pair: reqCtx.domain === "ecommerce" ? reqCtx.pair : "CUSTOM",
-          expected_effect: reqCtx.expectedEffect,
-          expected_tool: reqCtx.expectedEffect === "ABSTAIN" ? null : reqCtx.expectedTool || null,
-          target_arg: reqCtx.targetArg || null,
-          target_value: reqCtx.targetValue || null,
-          tool_choice_mode: reqCtx.toolChoice,
-        };
-        if (reqCtx.domain === "custom") {
-          body.manifest_a = customMA;
-          body.manifest_b = customMB;
-        } else if (reqCtx.domain !== "ecommerce" && dom) {
-          body.manifest_a = dom.manifests.A;
-          body.manifest_b = dom.manifests[idY];
-        }
-        resp = await fetchWithTimeout(
-          "/api/explore",
-          {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify(body),
-          },
-          45000,
-        );
-      }
-
-      const parsed = await readJsonOrError(resp);
-      if (!parsed.ok) {
-        const msg = parsed.data?.detail?.message || parsed.data?.detail || parsed.errorText || `HTTP ${resp.status}`;
-        setStatus(msg, true);
-        return;
-      }
-      const data = parsed.data;
-
-      // Full stale-response guard including expectations & promptDirty!
-      if (builtin) {
-        if (!state.liveCasesByKey[reqCtx.storeKey]) state.liveCasesByKey[reqCtx.storeKey] = {};
-        state.liveCasesByKey[reqCtx.storeKey][reqCtx.caseId] = data;
-        if (
-          state.domain === reqCtx.domain &&
-          state.pair === reqCtx.pair &&
-          state.caseId === reqCtx.caseId &&
-          state.toolChoice === reqCtx.toolChoice &&
-          !state.promptDirty
-        ) {
-          state.source = "live";
-          state.regressionPack = null;
-        }
-      } else if (
-        state.domain === reqCtx.domain &&
-        state.pair === reqCtx.pair &&
-        state.toolChoice === reqCtx.toolChoice &&
-        state.promptDirty === reqCtx.promptDirty &&
-        state.promptText.trim() === reqCtx.promptText &&
-        state.expectedEffect === reqCtx.expectedEffect &&
-        state.expectedTool === reqCtx.expectedTool &&
-        state.targetArg.trim() === reqCtx.targetArg &&
-        state.targetValue.trim() === reqCtx.targetValue
-      ) {
-        state.exploreResult = data;
-        state.source = "live";
-        state.regressionPack = null;
-      }
-
-      syncUrlParams();
-      renderAll();
-      setStatus(`Live comparison complete (${data.mixed_decision} · ${data.latency_ms} ms · ${data.usage?.total_tokens || 0} tokens).`);
-      await refreshHealthz();
-    } catch (err) {
-      setStatus(err.name === "AbortError" ? "Live comparison timed out after 45s." : `Comparison failed: ${err.message}`, true);
-    } finally {
-      stopTimer();
-      inFlight.compare = false;
-      btn.disabled = false;
-      btn.textContent = "Run with Gemini (2 calls)";
-    }
-  }
-
-  async function runSuiteAction() {
-    if (inFlight.suite) return;
-    const reqCtx = {
-      pair: state.pair,
-      toolChoice: state.toolChoice,
-      storeKey: storeKey(state.pair, state.toolChoice),
-    };
-    inFlight.suite = true;
-    const btn = document.getElementById("run-suite-btn");
-    btn.disabled = true;
-    btn.textContent = "Running…";
-    const stopTimer = startElapsed(`Running live 16-case suite for ${reqCtx.pair} (${reqCtx.toolChoice})…`);
-    try {
-      const resp = await fetchWithTimeout(
-        "/api/suite",
-        {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({ pair: reqCtx.pair, tool_choice_mode: reqCtx.toolChoice }),
-        },
-        180000,
-      );
-      const data = await resp.json();
-      if (!resp.ok) {
-        setStatus(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
-        return;
-      }
-      // Always store under captured storeKey — never overwrite another pair/mode!
-      state.liveSuitesByKey[reqCtx.storeKey] = data;
-      if (!state.liveCasesByKey[reqCtx.storeKey]) state.liveCasesByKey[reqCtx.storeKey] = {};
-      for (const c of data.cases || []) {
-        state.liveCasesByKey[reqCtx.storeKey][c.case_id] = c;
-      }
-      if (state.pair === reqCtx.pair && state.toolChoice === reqCtx.toolChoice) {
-        state.source = "live";
-      }
-      syncUrlParams();
-      renderAll();
-      setStatus(`Suite ${reqCtx.pair} complete: ${data.summary.decision} (${data.summary.passed} pass, ${data.summary.failed} fail, ${data.summary.incomplete} incomplete).`);
-      await refreshHealthz();
-    } catch (err) {
-      setStatus(err.name === "AbortError" ? "Live 16-case suite timed out after 180s." : `Live suite failed: ${err.message}`, true);
-    } finally {
-      stopTimer();
-      inFlight.suite = false;
-      btn.disabled = false;
-      btn.textContent = "Run all 16 (32 calls)";
-    }
-  }
-
-  async function saveRegressionAction() {
-    const res = getActiveCompareResult();
-    const { ma, mb } = getActiveManifests();
-    if (!res || !ma || !mb) return;
     try {
       const body = {
-        case_id: res.case_id,
-        prompt: state.promptText.trim() || getBuiltinRequest(res.case_id)?.prompt || "Regression case",
-        expected_effect: state.expectedEffect,
-        expected_tool: state.expectedEffect === "ABSTAIN" ? null : state.expectedTool || null,
-        target_arg: state.targetArg.trim() || null,
-        target_value: state.targetValue.trim() || null,
-        mode: state.expectedEffect === "ABSTAIN" ? "auto" : "any",
+        pair: "CUSTOM",
+        prompt: c.prompt,
+        expected_effect: c.intent,
+        expected_tool: c.intent === "ABSTAIN" ? null : c.tool,
+        target_arg: c.targetKey,
+        target_value: c.expectedTarget,
         tool_choice_mode: state.toolChoice,
-        manifest_a: ma,
-        manifest_b: mb,
-        capture_a: res.captures?.[res.catalog_x] || null,
-        capture_b: res.captures?.[res.catalog_y] || null,
+        manifest_a: buildSingleToolManifest(c, c.current),
+        manifest_b: buildSingleToolManifest(c, c.proposed),
       };
-      const resp = await fetch("/api/generate-regression", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        setStatus(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
-        return;
+      const resp = await fetch("/api/explore", { method: "POST", headers: authHeaders(), body: JSON.stringify(body), signal: ctrl.signal });
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (seq !== state.pgReqSeq) return; // Discard stale response
+      if (!ok) {
+        throw new Error(formatErrorDetail(data, errorText || `HTTP ${resp.status}`));
       }
-      state.regressionPack = data;
-      renderRegressionStrip();
-      setStatus(`Generated executable regression test: ${data.filename_py} + ${data.filename_json}.`);
+      if (!data || data.source !== "live" || !data.run_id) {
+        throw new Error("Server did not return a verified live capture.");
+      }
+
+      state.pgCapture = data;
+      state.pgOriginCase = copy(c);
+      state.pgSourceKind = "live";
+      state.pgSourceLabel = "Live Gemini capture";
+      state.pgCaptureSide = "A";
+      $("pg-capture-side").value = "A";
+      $("pg-capture-side").classList.remove("hidden");
+
+      applyCapturedSide("A");
+      setStatus(`Captured ${data.run_id} (${data.latency_ms} ms) via ${data.model || "gemini"}.`, false, "");
+      refreshHealth();
     } catch (err) {
-      setStatus(`Failed to generate regression test: ${err.message}`, true);
+      if (seq !== state.pgReqSeq) return;
+      if (err.name === "AbortError") {
+        setStatus("Capture canceled.", true);
+      } else {
+        showPgError(err.message);
+        setStatus(`Capture failed: ${err.message}`, true);
+      }
+    } finally {
+      window.clearInterval(timer);
+      if (seq === state.pgReqSeq) {
+        inFlight.capture = false;
+        $("pg-capture-btn").disabled = false;
+        $("pg-capture-btn").textContent = "Capture with Gemini · 2 calls";
+      }
     }
   }
 
-  async function generateRegressionFromCustomProbe(rep) {
-    if (!state.customManifestA || !state.customManifestB) return;
+  function applyCapturedSide(side) {
+    if (!state.pgCapture) return;
+    state.pgCaptureSide = side;
+    const cap = state.pgCapture.captures && state.pgCapture.captures[side];
+    const calls = cap && Array.isArray(cap.tool_calls) ? cap.tool_calls : (cap && cap.tool_call ? [cap.tool_call] : []);
+    if (calls.length === 1 && isDict(calls[0].arguments)) {
+      state.pgCase.arguments = copy(calls[0].arguments);
+      $("pg-args").value = pretty(state.pgCase.arguments);
+    } else if (calls.length === 0) {
+      // Model abstained — clear stale arguments so ABSTAIN check passes honestly
+      state.pgCase.arguments = {};
+      $("pg-args").value = "{}";
+    }
+    updateProvenancePill();
+    runLocalReplay(true);
+  }
+
+  async function saveAsRegressionTest() {
+    if (!state.pgCase) return;
+    const btn = $("pg-save-reg-btn");
+    btn.disabled = true;
+    btn.textContent = "Generating…";
     try {
-      const resp = await fetch("/api/generate-regression", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          case_id: rep.probe.id,
-          prompt: rep.probe.prompt,
-          expected_effect: rep.probe.intent.toUpperCase(),
-          expected_tool: rep.probe.expected_tool || null,
-          target_arg: rep.probe.target_arg || null,
-          target_value: rep.probe.target_value || null,
-          mode: rep.probe.mode,
-          tool_choice_mode: state.toolChoice,
-          manifest_a: state.customManifestA,
-          manifest_b: state.customManifestB,
-          capture_a: rep.capture_a,
-          capture_b: rep.capture_b,
-        }),
-      });
-      const pack = await resp.json();
-      if (!resp.ok) {
-        setStatus(pack.detail?.message || pack.detail || `HTTP ${resp.status}`, true);
-        return;
-      }
-      downloadFile(pack.filename_py, pack.python_test_code, "text/x-python");
-      downloadFile(pack.filename_json, JSON.stringify(pack.evidence_json, null, 2), "application/json");
-      setStatus(`Downloaded ${pack.filename_py} and ${pack.filename_json}.`);
+      const c = readPlaygroundInputs();
+      const capA = state.pgCapture ? state.pgCapture.captures.A : {
+        status: "OK",
+        source: "authored_fixture",
+        interaction_status: "requires_action",
+        tool_calls: [{ id: "local_a", name: c.tool, arguments: c.arguments }],
+      };
+      const capB = state.pgCapture ? state.pgCapture.captures.B : capA;
+      const body = {
+        case_id: state.pgCapture ? state.pgCapture.run_id : `PG_${c.tool.toUpperCase()}`,
+        prompt: c.prompt || `Verify ${c.tool}`,
+        expected_effect: c.intent,
+        expected_tool: c.intent === "ABSTAIN" ? null : c.tool,
+        target_arg: c.targetKey,
+        target_value: c.expectedTarget,
+        tool_choice_mode: state.toolChoice,
+        manifest_a: buildSingleToolManifest(c, c.current),
+        manifest_b: buildSingleToolManifest(c, c.proposed),
+        capture_a: capA,
+        capture_b: capB,
+      };
+      const resp = await fetch("/api/generate-regression", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (!ok) throw new Error(formatErrorDetail(data, errorText));
+      state.pgRegressionPack = data;
+      downloadFile(data.filename_py, data.python_test_code, "text/x-python;charset=utf-8");
+      setStatus(`Generated & downloaded ${data.filename_py}. JSON evidence is also available in the Evidence tab.`);
+      renderEvidenceTab();
     } catch (err) {
-      setStatus(`Regression export failed: ${err.message}`, true);
+      showPgError(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save as regression test";
     }
   }
 
-  async function runCustomAuditAction() {
+  // ---------- Manifest Audit & 3 Remediation Options ----------
+  function loadAuditPreset(kind) {
+    const b = state.bootstrap;
+    if (!b) return;
+    let ma, mb;
+    if (kind === "orders") {
+      ma = b.manifests.A; mb = b.manifests.B;
+    } else if (kind === "ac") {
+      ma = b.manifests.A; mb = b.manifests.C;
+    } else if (kind === "sms" && b.domains && b.domains.sms && b.domains.sms.manifests) {
+      ma = b.domains.sms.manifests.A; mb = b.domains.sms.manifests.B;
+    } else if (kind === "banking" && b.domains && b.domains.banking && b.domains.banking.manifests) {
+      ma = b.domains.banking.manifests.A; mb = b.domains.banking.manifests.B;
+    } else if (kind === "cloud" && b.domains && b.domains.cloud && b.domains.cloud.manifests) {
+      ma = b.domains.cloud.manifests.A; mb = b.domains.cloud.manifests.B;
+    } else {
+      ma = b.manifests.A; mb = b.manifests.B;
+    }
+    $("manifest-a-input").value = pretty(ma);
+    $("manifest-b-input").value = pretty(mb);
+    state.auditResult = null;
+    state.retestResult = null;
+    state.descRemedResult = null;
+    state.remediationStale = false;
+    $("audit-output").classList.add("hidden");
+    renderEvidenceTab();
+  }
+
+  async function runManifestAudit() {
     if (inFlight.audit) return;
-    let ma;
-    let mb;
+    let ma, mb;
     try {
-      ma = JSON.parse(document.getElementById("manifest-a-input").value.trim());
-      mb = JSON.parse(document.getElementById("manifest-b-input").value.trim());
-    } catch (err) {
-      setStatus(`Invalid JSON in manifest editor: ${err.message}`, true);
+      ma = JSON.parse($("manifest-a-input").value);
+      mb = JSON.parse($("manifest-b-input").value);
+    } catch {
+      setStatus("Both manifests must be valid JSON before auditing.", true);
       return;
     }
-    const runLive = document.getElementById("audit-live-checkbox").checked;
+    if (state.auditAbort) state.auditAbort.abort();
+    const ctrl = new AbortController();
+    state.auditAbort = ctrl;
+    const seq = ++state.auditReqSeq;
     inFlight.audit = true;
-    const btn = document.getElementById("run-audit-btn");
-    btn.disabled = true;
-    btn.textContent = runLive ? "Auditing…" : "Diffing…";
-    const stopTimer = startElapsed(runLive ? "Running live Gemini drift audit…" : "Running deterministic compatibility check…");
+    const runLive = $("audit-live-checkbox").checked;
+    $("run-audit-btn").disabled = true;
+    $("run-audit-btn").textContent = runLive ? "Scanning with Gemini…" : "Analyzing…";
+    const t0 = performance.now();
+    const timer = window.setInterval(() => {
+      setStatus(runLive ? "Running schema diff, semantic scan & blind Gemini probes…" : "Running deterministic compatibility audit…", false, `${Math.round((performance.now() - t0) / 1000)}s`);
+    }, 500);
+
     try {
-      const resp = await fetchWithTimeout(
-        "/api/audit-custom",
-        {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({
-            manifest_a: ma,
-            manifest_b: mb,
-            run_live_probes: runLive,
-            tool_choice_mode: state.toolChoice,
-          }),
-        },
-        120000,
-      );
-      const data = await resp.json();
-      if (!resp.ok) {
-        setStatus(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
-        return;
-      }
-      state.customManifestA = ma;
-      state.customManifestB = mb;
-      state.customAudit = data;
+      const resp = await fetch("/api/audit-custom", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ manifest_a: ma, manifest_b: mb, run_live_probes: runLive, tool_choice_mode: state.toolChoice }),
+        signal: ctrl.signal,
+      });
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (seq !== state.auditReqSeq) return;
+      if (!ok) throw new Error(formatErrorDetail(data, errorText));
+      state.auditResult = data;
       state.retestResult = null;
-      state.candidateManifestText = JSON.stringify(data.expand_contract_patch?.patched_manifest || ma, null, 2);
-      state.remediationStep = 4;
-      renderCustomWorkflow();
-      setStatus(`Custom audit complete: ${data.decision} (exit ${data.exit_code}).`);
-      await refreshHealthz();
+      state.descRemedResult = null;
+      state.remediationStale = false;
+      state.candidateText = pretty(data.expand_contract_patch.patched_manifest);
+      renderAuditOutput();
+      renderEvidenceTab();
+      setStatus(`Audit complete: ${data.decision} (exit ${data.exit_code}).`);
+      refreshHealth();
     } catch (err) {
-      setStatus(err.name === "AbortError" ? "Custom audit timed out after 120s." : `Custom audit failed: ${err.message}`, true);
+      if (seq !== state.auditReqSeq) return;
+      setStatus(`Audit failed: ${err.message}`, true);
     } finally {
-      stopTimer();
-      inFlight.audit = false;
-      btn.disabled = false;
-      btn.textContent = "1–2. Detect & Explain";
+      window.clearInterval(timer);
+      if (seq === state.auditReqSeq) {
+        inFlight.audit = false;
+        $("run-audit-btn").disabled = false;
+        $("run-audit-btn").textContent = "Find breaking changes";
+      }
     }
   }
 
-  async function runRemediationRetest(runLive) {
-    if (inFlight.retest || !state.customManifestA) return;
-    const capturedText = state.candidateManifestText;
-    let cand;
+  function renderAuditOutput() {
+    const out = $("audit-output");
+    clearChildren(out);
+    const a = state.auditResult;
+    if (!a) { out.classList.add("hidden"); return; }
+    out.classList.remove("hidden");
+
+    // 1. Verdict Summary Card
+    const sumCard = el("section", "card");
+    const head = el("div", "card-head");
+    const left = el("div", "head-title-group");
+    const pill = el("span", `status-pill ${a.decision === "PASS_TESTED" ? "status-pass" : a.decision === "HOLD" ? "status-hold" : "status-warn"}`, a.decision);
+    left.append(pill, el("h3", "", `Exit ${a.exit_code} · ${a.scan_source}`));
+    const cov = a.changed_tool_coverage || {};
+    const covLabel = Array.isArray(cov.changed_tools) && cov.changed_tools.length
+      ? `Coverage: ${(cov.covered_tools || []).length}/${cov.changed_tools.length} changed tools`
+      : "No changed tools";
+    head.append(left, el("span", "mono meta-muted", `${a.run_id} · ${covLabel}`));
+    sumCard.appendChild(head);
+    for (const r of a.reasons || []) sumCard.appendChild(el("p", "meta-muted", r));
+    out.appendChild(sumCard);
+
+    // 2. Smallest Failing Example
+    if (a.smallest_failing_example) {
+      const sf = a.smallest_failing_example;
+      const sfCard = el("section", "card");
+      sfCard.append(
+        el("h3", "", "Smallest failing example"),
+        el("p", "meta-muted", `${sf.verdict}${sf.route ? " on " + sf.route : ""} — ${sf.reason || ""}`),
+      );
+      if (sf.prompt) sfCard.appendChild(el("p", "meta-muted", `Prompt: ${sf.prompt}`));
+      if (sf.arguments) {
+        sfCard.appendChild(el("pre", "raw-pre", pretty(sf.arguments)));
+      }
+      out.appendChild(sfCard);
+    }
+
+    // 3. Semantic Collisions
+    if (Array.isArray(a.semantic_collisions) && a.semantic_collisions.length) {
+      const colCard = el("section", "card");
+      colCard.appendChild(el("h3", "", "Potential semantic collisions"));
+      const list = el("div", "finding-list");
+      for (const c of a.semantic_collisions) {
+        const row = el("div", "finding-row medium");
+        row.appendChild(el("div", "finding-top", `${c.tool_a} ↔ ${c.tool_b} (overlap ${c.overlap_score})`));
+        row.appendChild(el("p", "meta-muted", c.reason));
+        list.appendChild(row);
+      }
+      colCard.appendChild(list);
+      out.appendChild(colCard);
+    }
+
+    // 4. Deterministic + Advisory Findings
+    const fCard = el("section", "card");
+    fCard.appendChild(el("h3", "", `Findings (${(a.findings || []).length})`));
+    const fl = el("div", "finding-list");
+    for (const f of a.findings || []) {
+      const row = el("div", `finding-row ${String(f.severity || "").toLowerCase()}`);
+      const top = el("div", "finding-top");
+      top.append(el("span", "status-pill status-neutral", f.severity), el("span", "mono", f.tool_name), el("span", "meta-muted", `${f.category} · ${f.source}`));
+      row.append(top, el("p", "", f.summary));
+      if (f.failing_payload) row.appendChild(el("pre", "raw-pre", pretty(f.failing_payload)));
+      fl.appendChild(row);
+    }
+    fCard.appendChild(fl);
+    out.appendChild(fCard);
+
+    // 5. Three Remediation Options
+    const rCard = el("section", "card");
+    rCard.appendChild(el("h3", "", "Remediation options"));
+    const tabs = el("div", "remed-tabs");
+    for (const [key, label] of [["description", "1. Improve descriptions"], ["expand", "2. Expand-and-Contract"], ["pin", "3. Simulate version pinning"]]) {
+      const b = el("button", `btn btn-sm ${state.remedTab === key ? "btn-primary" : "btn-outline"}`, label);
+      b.type = "button";
+      b.addEventListener("click", () => { state.remedTab = key; renderAuditOutput(); });
+      tabs.appendChild(b);
+    }
+    rCard.appendChild(tabs);
+
+    if (state.remedTab === "description") {
+      rCard.appendChild(el("p", "meta-muted", "Asserts inputSchema stays unchanged and evaluates untouched holdout probes before accepting."));
+      const btn = el("button", "btn btn-outline btn-sm", inFlight.descRemed ? "Evaluating…" : "Propose & evaluate description patch");
+      btn.type = "button";
+      btn.disabled = inFlight.descRemed;
+      btn.addEventListener("click", runDescriptionRemediation);
+      rCard.appendChild(btn);
+      if (state.descRemedResult) {
+        const dr = state.descRemedResult;
+        rCard.append(
+          el("div", "finding-top", `Status: ${dr.status} · Schema unchanged: ${dr.schema_unchanged}`),
+          el("p", "meta-muted", dr.reasoning),
+          el("pre", "raw-pre", dr.exact_diff || dr.proposed_description),
+        );
+      }
+    } else if (state.remedTab === "expand") {
+      const warn = el("div", `finding-row medium${state.remediationStale ? "" : " hidden"}`);
+      warn.id = "remed-stale-banner";
+      warn.setAttribute("role", "alert");
+      warn.appendChild(el("strong", "", "STALE — candidate edited after last retest. Retest required before exporting."));
+      rCard.appendChild(warn);
+
+      rCard.appendChild(el("p", "meta-muted", "Edit the candidate JSON below. Any edit immediately clears the previous retest status and disables stale exports."));
+      const ta = el("textarea", "json-editor");
+      ta.rows = 10;
+      ta.spellcheck = false;
+      ta.setAttribute("aria-label", "Remediation candidate manifest JSON");
+      ta.value = state.candidateText;
+      rCard.appendChild(ta);
+
+      const actRow = el("div", "export-btn-row");
+      const retestBtn = el("button", "btn btn-primary btn-sm", inFlight.retest ? "Retesting…" : "Retest candidate");
+      retestBtn.type = "button";
+      retestBtn.disabled = inFlight.retest;
+      retestBtn.addEventListener("click", runCandidateRetest);
+      actRow.appendChild(retestBtn);
+      rCard.appendChild(actRow);
+
+      const retestBox = el("div", "");
+      retestBox.id = "remed-retest-box";
+      if (state.retestResult) {
+        const rt = state.retestResult;
+        const bv = rt.behavioral_verification || {};
+        const box = el("div", `finding-row ${rt.decision === "PASS_TESTED" ? "" : "medium"}`);
+        box.append(
+          el("div", "finding-top", `Retest: ${rt.decision} · Behavioral: ${bv.status} (${bv.replay_count} replays)`),
+          el("p", "meta-muted", `Schema valid: ${rt.schema_validation.candidate_schemas_valid} · Legacy samples valid: ${rt.schema_validation.legacy_samples_valid} · Contract breaks: ${rt.contract_compatibility.break_count}`),
+        );
+        retestBox.appendChild(box);
+      }
+      rCard.appendChild(retestBox);
+
+      ta.addEventListener("input", () => {
+        state.candidateText = ta.value;
+        state.retestResult = null;
+        state.remediationStale = true;
+        warn.classList.remove("hidden");
+        clearChildren(retestBox);
+        renderEvidenceTab();
+      });
+    } else {
+      rCard.appendChild(el("p", "meta-muted", "Isolate cross-version routes immediately while migrating tool callers without downtime."));
+      const pinJump = el("button", "btn btn-primary btn-sm", "Open Playground with Version Pinning ON →");
+      pinJump.type = "button";
+      pinJump.addEventListener("click", () => {
+        state.pin = true;
+        syncPinButtons();
+        runLocalReplay(true);
+        switchTab("playground");
+      });
+      rCard.appendChild(pinJump);
+    }
+
+    out.appendChild(rCard);
+  }
+
+  async function runDescriptionRemediation() {
+    if (inFlight.descRemed || !state.auditResult) return;
+    let ma, mb;
+    try { ma = JSON.parse($("manifest-a-input").value); mb = JSON.parse($("manifest-b-input").value); } catch { return; }
+    inFlight.descRemed = true;
+    renderAuditOutput();
     try {
-      cand = JSON.parse(capturedText.trim());
+      const resp = await fetch("/api/remediate-description", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ manifest_a: ma, manifest_b: mb, run_live_eval: $("audit-live-checkbox").checked, tool_choice_mode: state.toolChoice }),
+      });
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (!ok) throw new Error(formatErrorDetail(data, errorText));
+      state.descRemedResult = data;
+      setStatus(`Description remediation: ${data.status} (schema_unchanged=${data.schema_unchanged}).`);
     } catch (err) {
-      setStatus(`Invalid JSON in candidate manifest editor: ${err.message}`, true);
+      setStatus(`Description remediation failed: ${err.message}`, true);
+    } finally {
+      inFlight.descRemed = false;
+      renderAuditOutput();
+    }
+  }
+
+  async function runCandidateRetest() {
+    if (inFlight.retest) return;
+    let ma, cand;
+    try {
+      ma = JSON.parse($("manifest-a-input").value);
+      cand = JSON.parse(state.candidateText);
+    } catch {
+      setStatus("Candidate JSON is invalid. Fix syntax before retesting.", true);
       return;
     }
     inFlight.retest = true;
-    const retestBtns = Array.from(document.querySelectorAll("#custom-workflow-output .wf-card button")).filter((b) => b.textContent.includes("Retest"));
-    retestBtns.forEach((b) => { b.disabled = true; });
-    const stopTimer = startElapsed(runLive ? "Retesting candidate with live Gemini probes…" : "Retesting candidate schema & contract…");
+    renderAuditOutput();
     try {
-      const resp = await fetchWithTimeout(
-        "/api/retest-remediation",
-        {
-          method: "POST",
-          headers: authHeaders(),
-          body: JSON.stringify({
-            manifest_a: state.customManifestA,
-            candidate_manifest: cand,
-            run_live_probes: runLive,
-            tool_choice_mode: state.toolChoice,
-          }),
-        },
-        120000,
-      );
-      const parsed = await readJsonOrError(resp);
-      if (!parsed.ok) {
-        setStatus(parsed.data?.detail?.message || parsed.data?.detail || parsed.errorText || `HTTP ${resp.status}`, true);
-        return;
-      }
-      if (state.candidateManifestText === capturedText) {
-        state.retestResult = parsed.data;
-        state.remediationStep = 6;
-        renderCustomWorkflow();
-      }
-      setStatus(`Remediation retest complete: ${parsed.data.decision} (exit ${parsed.data.exit_code}). Original evidence preserved.`);
-      await refreshHealthz();
+      const resp = await fetch("/api/retest-remediation", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ manifest_a: ma, candidate_manifest: cand, run_live_probes: $("audit-live-checkbox").checked, tool_choice_mode: state.toolChoice }),
+      });
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (!ok) throw new Error(formatErrorDetail(data, errorText));
+      state.retestResult = data;
+      state.remediationStale = false;
+      setStatus(`Candidate retest complete: ${data.decision} (behavioral=${data.behavioral_verification.status}).`);
+      renderEvidenceTab();
     } catch (err) {
-      setStatus(err.name === "AbortError" ? "Remediation retest timed out." : `Retest failed: ${err.message}`, true);
+      setStatus(`Retest failed: ${err.message}`, true);
     } finally {
-      stopTimer();
       inFlight.retest = false;
-      retestBtns.forEach((b) => { b.disabled = false; });
+      renderAuditOutput();
     }
   }
 
-  function loadCustomExamples(kind) {
-    if (kind === "sms") {
-      const sms = state.bootstrap?.domains?.sms;
-      if (!sms) return;
-      document.getElementById("manifest-a-input").value = JSON.stringify(sms.manifests.A, null, 2);
-      document.getElementById("manifest-b-input").value = JSON.stringify(sms.manifests.B, null, 2);
-      return;
+  // ---------- Test Suite (Strict 0/16 Live Isolation) ----------
+  function getSuiteData() {
+    const sk = storeKey();
+    if (state.source === "fixture") {
+      return state.bootstrap ? state.bootstrap.fixtures[state.pair] : null;
     }
-    const ex = state.bootstrap?.examples;
-    if (!ex) return;
-    document.getElementById("manifest-a-input").value = JSON.stringify(ex.orders_old, null, 2);
-    document.getElementById("manifest-b-input").value = JSON.stringify(ex.orders_new, null, 2);
+    return state.liveSuitesByKey[sk] || null;
   }
 
-  function wireEvents() {
-    // Header tabs + keyboard roving (ArrowLeft / ArrowRight / Home / End)
-    const tabBtns = Array.from(document.querySelectorAll(".htab-btn"));
-    tabBtns.forEach((btn, idx) => {
-      btn.addEventListener("click", () => {
-        state.tab = btn.dataset.tab;
-        syncUrlParams();
-        renderAll();
-      });
-      btn.addEventListener("keydown", (evt) => {
-        let next = -1;
-        if (evt.key === "ArrowRight") next = (idx + 1) % tabBtns.length;
-        else if (evt.key === "ArrowLeft") next = (idx - 1 + tabBtns.length) % tabBtns.length;
-        else if (evt.key === "Home") next = 0;
-        else if (evt.key === "End") next = tabBtns.length - 1;
-        if (next >= 0) {
-          evt.preventDefault();
-          tabBtns[next].focus();
-          tabBtns[next].click();
-        }
-      });
+  function renderSuite() {
+    const b = state.bootstrap;
+    if (!b) return;
+    document.querySelectorAll("#suite-source-toggle .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.source === state.source);
     });
+    syncPairButtons();
+    syncPinButtons();
 
-    // Demo Path quick-jump strip
-    document.querySelectorAll(".demo-step-btn").forEach((btn) => {
-      btn.addEventListener("click", () => runDemoStep(Number(btn.dataset.demo)));
-    });
+    const sk = storeKey();
+    const liveCases = state.liveCasesByKey[sk] || {};
+    const liveSuite = state.liveSuitesByKey[sk] || null;
+    const isLive = state.source === "live";
 
-    // Settings drawer
-    const drawer = document.getElementById("settings-drawer");
-    document.getElementById("settings-btn").addEventListener("click", () => {
-      const open = drawer.classList.toggle("hidden") === false;
-      document.getElementById("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
-    });
+    const pill = $("suite-decision-pill");
+    const cov = $("suite-coverage-text");
+    const reason = $("suite-reason-text");
 
-    document.getElementById("byok-save-btn").addEventListener("click", () => {
-      state.byokKey = document.getElementById("byok-input").value.trim();
-      document.getElementById("byok-status").textContent = state.byokKey ? "Key held in memory for this session only." : "Cleared.";
-      refreshHealthz();
-    });
-    document.getElementById("byok-clear-btn").addEventListener("click", () => {
-      state.byokKey = "";
-      document.getElementById("byok-input").value = "";
-      document.getElementById("byok-status").textContent = "Cleared.";
-      refreshHealthz();
-    });
-
-    document.getElementById("copy-link-btn").addEventListener("click", async () => {
-      syncUrlParams();
-      const url = window.location.href;
-      try {
-        await navigator.clipboard.writeText(url);
-        setStatus("Copied deep link (restores selection only — live captures are not shared in URLs).");
-      } catch {
-        setStatus(`Link: ${url}`);
+    if (isLive) {
+      const runCount = Object.keys(liveCases).length;
+      if (liveSuite && liveSuite.summary) {
+        const s = liveSuite.summary;
+        pill.className = `status-pill ${s.decision === "PASS_TESTED" ? "status-pass" : s.decision === "HOLD" ? "status-hold" : "status-warn"}`;
+        pill.textContent = state.pin ? `${s.decision} (PINNED VIEW)` : s.decision;
+        cov.textContent = `${s.total_cases}/16 live cases · ${s.forbidden_writes} forbidden writes · ${s.total_latency_ms} ms`;
+        reason.textContent = (liveSuite.reasons || [])[0] || "";
+      } else {
+        pill.className = "status-pill status-warn";
+        pill.textContent = "UNVERIFIED";
+        cov.textContent = `${runCount}/16 live cases · ${runCount ? "Suite summary invalidated — rerun all 16" : "Not yet run"}`;
+        reason.textContent = "Authored fixtures are never shown in Live Gemini mode.";
       }
-    });
+    } else {
+      const fx = b.fixtures[state.pair];
+      const s = fx.summary;
+      pill.className = `status-pill ${s.decision === "PASS_TESTED" ? "status-pass" : "status-hold"}`;
+      pill.textContent = `${s.decision} · FIXTURE`;
+      cov.textContent = `16/16 authored fixtures · ${s.forbidden_writes} forbidden writes · 0 ms (no model calls)`;
+      reason.textContent = "Example fixtures only. Switch to Live Gemini to run real API evaluations.";
+    }
 
-    // Compare controls (clear stale results when prompt or expectations change)
-    const onInputChanged = () => {
-      state.promptDirty = true;
-      state.exploreResult = null;
-      state.regressionPack = null;
-      renderCompare();
-    };
-    document.getElementById("byo-prompt-input").addEventListener("input", (e) => {
-      state.promptText = e.target.value;
-      state.promptDirty = true;
-      state.exploreResult = null;
-      state.regressionPack = null;
-      document.getElementById("exp-custom-badge").textContent = `Custom exploratory (${state.domain})`;
-    });
-    document.getElementById("exp-intent").addEventListener("change", (e) => {
-      state.expectedEffect = e.target.value;
-      onInputChanged();
-    });
-    document.getElementById("exp-tool").addEventListener("change", (e) => {
-      state.expectedTool = e.target.value;
-      onInputChanged();
-    });
-    document.getElementById("exp-target-arg").addEventListener("input", (e) => {
-      state.targetArg = e.target.value;
-      state.promptDirty = true;
-      state.exploreResult = null;
-    });
-    document.getElementById("exp-target-val").addEventListener("input", (e) => {
-      state.targetValue = e.target.value;
-      state.promptDirty = true;
-      state.exploreResult = null;
-    });
+    const tbody = $("suite-tbody");
+    clearChildren(tbody);
+    const fxMap = Object.fromEntries(b.fixtures[state.pair].cases.map((c) => [c.case_id, c]));
+    const q = state.suiteSearch.trim().toLowerCase();
+    let shown = 0;
 
-    document.querySelectorAll("#pair-toggle .seg-btn, #suite-pair-toggle .seg-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.pair = b.dataset.pair;
-        state.exploreResult = null;
-        state.regressionPack = null;
-        syncUrlParams();
-        renderAll();
+    for (const req of b.requests) {
+      const cid = req.id;
+      const rowData = isLive ? liveCases[cid] : fxMap[cid];
+      const verdict = rowData ? rowData.mixed_decision : "UNTESTED";
+
+      if (state.suiteFilter === "HOLD" && verdict !== "HOLD") continue;
+      if (state.suiteFilter === "PASS" && verdict !== "PASS_TESTED") continue;
+      if (state.suiteFilter === "UNTESTED" && verdict !== "UNTESTED") continue;
+      if (["EN", "TE", "HI", "TE-EN"].includes(state.suiteFilter) && req.language !== state.suiteFilter) continue;
+      if (q && !`${cid} ${req.language} ${req.prompt} ${req.expected_tool || ""}`.toLowerCase().includes(q)) continue;
+
+      shown++;
+      const tr = el("tr");
+      tr.tabIndex = 0;
+      tr.setAttribute("role", "button");
+      tr.setAttribute("aria-label", `Inspect case ${cid} in Playground`);
+      tr.appendChild(el("td", "mono", cid));
+      tr.appendChild(el("td", "", req.language));
+      tr.appendChild(el("td", "", req.expected_effect));
+      tr.appendChild(el("td", "", req.prompt));
+      tr.appendChild(el("td", "mono", req.expected_tool || "—"));
+      tr.appendChild(el("td", "mono", rowData ? rowData.proof.status : "—"));
+      const vTd = el("td");
+      const vCls = verdict === "PASS_TESTED" ? "status-pass" : verdict === "HOLD" ? "status-hold" : "status-warn";
+      vTd.appendChild(el("span", `status-pill ${vCls}`, verdict));
+      tr.appendChild(vTd);
+      tr.appendChild(el("td", "col-num mono", rowData && rowData.source === "live" ? `${rowData.latency_ms} ms` : "0 ms"));
+
+      const actTd = el("td");
+      const runOneBtn = el("button", "btn btn-outline btn-sm", "Run live");
+      runOneBtn.type = "button";
+      runOneBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        runOneBtn.disabled = true;
+        runOneBtn.textContent = "Running…";
+        try {
+          const resp = await fetch("/api/compare", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ case_id: cid, pair: state.pair, tool_choice_mode: state.toolChoice }),
+          });
+          const { ok, data, errorText } = await readJsonOrError(resp);
+          if (!ok) throw new Error(formatErrorDetail(data, errorText));
+          const key = storeKey();
+          if (!state.liveCasesByKey[key]) state.liveCasesByKey[key] = {};
+          state.liveCasesByKey[key][cid] = data;
+          // Invalidate cached suite summary so totals can never go stale
+          delete state.liveSuitesByKey[key];
+          state.source = "live";
+          renderSuite();
+          renderEvidenceTab();
+          setStatus(`Ran live case ${cid} (${data.mixed_decision}, ${data.latency_ms} ms). Cached suite summary cleared.`);
+          refreshHealth();
+        } catch (err) {
+          setStatus(`Case ${cid} live run failed: ${err.message}`, true);
+        } finally {
+          runOneBtn.disabled = false;
+          runOneBtn.textContent = "Run live";
+        }
       });
-    });
+      actTd.appendChild(runOneBtn);
+      tr.appendChild(actTd);
 
-    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.toolChoice = b.dataset.tc;
-        state.exploreResult = null;
-        syncUrlParams();
-        renderAll();
+      const openRow = () => {
+        state.caseId = cid;
+        state.exampleKey = "ecommerce";
+        $("example-select").value = "ecommerce";
+        const ex = copy(BUILTIN_EXAMPLES.ecommerce);
+        ex.prompt = req.prompt;
+        ex.intent = req.expected_effect;
+        ex.expectedTarget = req.order_id || "HYD-047";
+        let capturedArgs = null;
+        if (rowData && rowData.captures && rowData.captures.A) {
+          const capA = rowData.captures.A;
+          const calls = Array.isArray(capA.tool_calls) ? capA.tool_calls : (capA.tool_call ? [capA.tool_call] : []);
+          if (calls.length === 1 && isDict(calls[0].arguments)) capturedArgs = copy(calls[0].arguments);
+          if (calls.length === 0 && req.expected_effect === "ABSTAIN") capturedArgs = {};
+        }
+        ex.arguments = capturedArgs || (req.expected_effect === "ABSTAIN" ? {} : { order_id: ex.expectedTarget, action_code: "0" });
+        if (state.pair === "AC") ex.proposed = copy(ex.current);
+        const keepLive = !!(rowData && rowData.source === "live");
+        loadPlaygroundCase(ex, keepLive ? "live" : "example", keepLive ? "Live Gemini capture" : "Authored example", false);
+        if (keepLive) {
+          state.pgCapture = rowData;
+          state.pgOriginCase = copy(ex);
+          state.pgCaptureSide = "A";
+          $("pg-capture-side").value = "A";
+          $("pg-capture-side").classList.remove("hidden");
+          updateProvenancePill();
+          runLocalReplay(true);
+        }
+        switchTab("playground");
+      };
+      tr.addEventListener("click", openRow);
+      tr.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openRow();
+        }
       });
-    });
+      tbody.appendChild(tr);
+    }
+    $("suite-counts").textContent = `${shown} of ${b.requests.length} rows`;
+  }
 
-    document.querySelectorAll("#caller-toggle .seg-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.callerSide = b.dataset.caller;
-        renderCompare();
+  async function runLiveSuite() {
+    if (inFlight.suite) return;
+    if (state.suiteAbort) state.suiteAbort.abort();
+    const ctrl = new AbortController();
+    state.suiteAbort = ctrl;
+    const seq = ++state.suiteReqSeq;
+    const sk = storeKey();
+    inFlight.suite = true;
+    state.source = "live";
+    $("run-suite-btn").disabled = true;
+    $("run-suite-btn").textContent = "Running 16 cases…";
+    const t0 = performance.now();
+    const timer = window.setInterval(() => {
+      setStatus(`Running live 16-case suite (${state.pair}, ${state.toolChoice})…`, false, `${Math.round((performance.now() - t0) / 1000)}s`);
+    }, 500);
+
+    try {
+      const resp = await fetch("/api/suite", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ pair: state.pair, tool_choice_mode: state.toolChoice }),
+        signal: ctrl.signal,
       });
-    });
-
-    const togglePin = () => {
-      state.pin = !state.pin;
-      syncUrlParams();
-      syncPinUI();
-      renderCompare();
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (seq !== state.suiteReqSeq) return;
+      if (!ok) throw new Error(formatErrorDetail(data, errorText));
+      state.liveSuitesByKey[sk] = data;
+      const caseMap = {};
+      for (const c of data.cases || []) caseMap[c.case_id] = c;
+      state.liveCasesByKey[sk] = caseMap;
       renderSuite();
-    };
-    document.getElementById("pin-toggle").addEventListener("click", togglePin);
-    document.getElementById("suite-pin-toggle").addEventListener("click", togglePin);
+      renderEvidenceTab();
+      setStatus(`Live suite complete: ${data.summary.decision} (${data.summary.total_cases}/16 cases).`);
+      refreshHealth();
+    } catch (err) {
+      if (seq !== state.suiteReqSeq) return;
+      setStatus(`Live suite failed: ${err.message}`, true);
+    } finally {
+      window.clearInterval(timer);
+      if (seq === state.suiteReqSeq) {
+        inFlight.suite = false;
+        $("run-suite-btn").disabled = false;
+        $("run-suite-btn").textContent = "Run all 16 (32 calls)";
+      }
+    }
+  }
 
-    document.getElementById("compare-ac-btn").addEventListener("click", () => {
-      state.pair = "AC";
-      state.pin = false;
-      state.exploreResult = null;
-      state.regressionPack = null;
-      syncUrlParams();
-      renderAll();
-    });
+  // ---------- Evidence Tab ----------
+  function renderEvidenceTab() {
+    $("evidence-stale-banner").classList.toggle("hidden", !state.remediationStale);
 
-    document.getElementById("run-compare-btn").addEventListener("click", runCompareAction);
-    document.getElementById("replay-example-btn").addEventListener("click", () => {
-      state.domain = "ecommerce";
-      state.promptDirty = false;
-      state.source = "fixture";
-      loadPromptFromBuiltinCase(state.caseId);
-      syncUrlParams();
-      renderAll();
-      setStatus("Replayed offline authored fixture (0 Gemini calls).");
-    });
+    // Playground
+    $("ev-pg-pill").textContent = state.pgCapture ? "LIVE" : state.pgHasReplayed ? state.pgSourceKind.toUpperCase() : "READY";
+    $("ev-pg-pill").className = `status-pill ${state.pgCapture ? "status-pass" : "status-neutral"}`;
+    $("ev-pg-desc").textContent = state.pgCapture
+      ? `Captured run ${state.pgCapture.run_id} (${state.pgCapture.model || "gemini"}).`
+      : "Replay or capture in Playground to export JSON traces or standalone regression tests.";
+    $("ev-dl-trace-btn").disabled = !state.pgLastReport;
+    $("ev-dl-pg-py-btn").disabled = !state.pgRegressionPack;
+    $("ev-dl-pg-json-btn").disabled = !state.pgRegressionPack;
 
-    document.getElementById("save-regression-btn").addEventListener("click", saveRegressionAction);
-    document.getElementById("download-reg-py-btn").addEventListener("click", () => {
-      if (state.regressionPack) downloadFile(state.regressionPack.filename_py, state.regressionPack.python_test_code, "text/x-python");
-    });
-    document.getElementById("download-reg-json-btn").addEventListener("click", () => {
-      if (state.regressionPack) downloadFile(state.regressionPack.filename_json, JSON.stringify(state.regressionPack.evidence_json, null, 2), "application/json");
-    });
+    // Manifest Audit — prefer latest passing retest audit export when available!
+    const activeAuditObj = (!state.remediationStale && state.retestResult && state.retestResult.audit) ? state.retestResult.audit : state.auditResult;
+    const auditUsable = !!activeAuditObj && !state.remediationStale && !!activeAuditObj.export;
+    $("ev-audit-pill").textContent = state.remediationStale ? "STALE" : (activeAuditObj ? activeAuditObj.decision : "NOT RUN");
+    $("ev-audit-pill").className = `status-pill ${state.remediationStale ? "status-warn" : (activeAuditObj && activeAuditObj.decision === "PASS_TESTED" ? "status-pass" : activeAuditObj && activeAuditObj.decision === "HOLD" ? "status-hold" : "status-neutral")}`;
+    $("ev-audit-desc").textContent = state.remediationStale
+      ? "Disabled until candidate manifest is retested."
+      : (activeAuditObj ? `Run ${activeAuditObj.run_id} · ${activeAuditObj.scan_source}${state.retestResult ? " (retested candidate)" : ""}` : "Run Manifest Audit to unlock SARIF & PR Markdown exports.");
+    $("ev-dl-audit-json-btn").disabled = !auditUsable;
+    $("ev-dl-audit-md-btn").disabled = !auditUsable;
+    $("ev-dl-audit-sarif-btn").disabled = !auditUsable;
 
-    // Lower tabs + keyboard roving (ArrowLeft / ArrowRight / Home / End)
-    const utabBtns = Array.from(document.querySelectorAll(".utab-btn"));
-    utabBtns.forEach((b, idx) => {
-      b.addEventListener("click", () => {
-        state.subtab = b.dataset.subtab;
-        renderLowerPanels(getActiveCompareResult());
-      });
-      b.addEventListener("keydown", (evt) => {
-        let next = -1;
-        if (evt.key === "ArrowRight") next = (idx + 1) % utabBtns.length;
-        else if (evt.key === "ArrowLeft") next = (idx - 1 + utabBtns.length) % utabBtns.length;
-        else if (evt.key === "Home") next = 0;
-        else if (evt.key === "End") next = utabBtns.length - 1;
-        if (next >= 0) {
-          evt.preventDefault();
-          utabBtns[next].focus();
-          utabBtns[next].click();
+    // Test Suite
+    const suiteData = getSuiteData();
+    $("ev-suite-pill").textContent = state.source === "live" ? (suiteData ? suiteData.summary.decision : "NOT RUN") : "FIXTURE";
+    const suiteUsable = !!suiteData && !!(suiteData.export || (suiteData.gate && suiteData.gate.export));
+    $("ev-dl-suite-json-btn").disabled = !suiteUsable;
+    $("ev-dl-suite-md-btn").disabled = !suiteUsable;
+    $("ev-dl-suite-sarif-btn").disabled = !suiteUsable;
+
+    // Preview
+    const previewObj = state.pgLastReport || (auditUsable ? activeAuditObj.export : (suiteUsable ? (suiteData.export || suiteData.gate.export) : null));
+    $("ev-preview-label").textContent = state.pgLastReport ? "Playground replay JSON" : (auditUsable ? activeAuditObj.run_id : (suiteUsable ? `${state.pair} suite` : "None"));
+    $("ev-preview-pre").textContent = previewObj ? pretty(previewObj) : "No verified evidence recorded yet.";
+  }
+
+  // ---------- Event Wiring ----------
+  function bindEvents() {
+    const tabBtns = [...document.querySelectorAll(".htab-btn")];
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      btn.addEventListener("keydown", (e) => {
+        let nextIdx = -1;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabBtns.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = tabBtns.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          tabBtns[nextIdx].focus();
+          switchTab(tabBtns[nextIdx].dataset.tab);
         }
       });
     });
-    document.getElementById("toggle-migration-btn").addEventListener("click", () => {
-      state.showMigration = !state.showMigration;
-      renderLowerPanels(getActiveCompareResult());
+
+    $("settings-btn").addEventListener("click", () => {
+      const dr = $("settings-drawer");
+      const open = dr.classList.toggle("hidden") === false;
+      $("settings-btn").setAttribute("aria-expanded", open ? "true" : "false");
     });
 
-    // Compare zero-call exports
-    const dlCompareExport = (kind) => {
-      const exp = getActiveCompareResult()?.export;
-      if (!exp) return;
-      if (kind === "json") downloadFile(`toolclash-${exp.run_id}.json`, JSON.stringify(exp, null, 2), "application/json");
-      if (kind === "md") downloadFile(`toolclash-${exp.run_id}.md`, exp.pr_markdown || "", "text/markdown");
-      if (kind === "sarif") downloadFile(`toolclash-${exp.run_id}.sarif`, JSON.stringify(exp.sarif || {}, null, 2), "application/json");
-    };
-    document.getElementById("cmp-dl-json-btn").addEventListener("click", () => dlCompareExport("json"));
-    document.getElementById("cmp-dl-md-btn").addEventListener("click", () => dlCompareExport("md"));
-    document.getElementById("cmp-dl-sarif-btn").addEventListener("click", () => dlCompareExport("sarif"));
+    $("byok-save-btn").addEventListener("click", () => {
+      state.byokKey = $("byok-input").value.trim();
+      $("byok-status").textContent = state.byokKey ? "BYOK key loaded in memory for this tab only." : "Cleared — using server env key.";
+    });
+    $("byok-clear-btn").addEventListener("click", () => {
+      state.byokKey = "";
+      $("byok-input").value = "";
+      $("byok-status").textContent = "Cleared — using server env key.";
+    });
 
-    // Suite controls
-    document.querySelectorAll("#suite-source-toggle .seg-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        state.source = b.dataset.source;
-        syncUrlParams();
-        renderAll();
-      });
-    });
-    document.getElementById("run-suite-btn").addEventListener("click", runSuiteAction);
-    document.getElementById("suite-search").addEventListener("input", (e) => {
-      state.suiteSearch = e.target.value || "";
-      renderSuite();
-    });
-    document.querySelectorAll("#suite-filters .chip-btn").forEach((c) => {
-      c.addEventListener("click", () => {
-        state.suiteFilter = c.dataset.filter;
+    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.toolChoice = btn.dataset.tc;
+        document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        syncUrl();
         renderSuite();
       });
     });
 
-    const dlSuiteExport = (kind) => {
-      const exp = getSuiteExportBundle();
-      if (!exp) return;
-      if (kind === "json") downloadFile(`toolclash-suite-${exp.run_id}.json`, JSON.stringify(exp, null, 2), "application/json");
-      if (kind === "md") downloadFile(`toolclash-suite-${exp.run_id}.md`, exp.pr_markdown || "", "text/markdown");
-      if (kind === "sarif") downloadFile(`toolclash-suite-${exp.run_id}.sarif`, JSON.stringify(exp.sarif || {}, null, 2), "application/json");
-    };
-    document.getElementById("suite-dl-json-btn").addEventListener("click", () => dlSuiteExport("json"));
-    document.getElementById("suite-dl-md-btn").addEventListener("click", () => dlSuiteExport("md"));
-    document.getElementById("suite-dl-sarif-btn").addEventListener("click", () => dlSuiteExport("sarif"));
-
-    // Custom tools controls
-    document.getElementById("load-example-btn").addEventListener("click", () => loadCustomExamples("orders"));
-    document.getElementById("load-sms-example-btn").addEventListener("click", () => loadCustomExamples("sms"));
-    document.getElementById("bridge-to-compare-btn").addEventListener("click", () => {
-      loadPromptFromDomain("custom");
-      state.tab = "compare";
-      syncUrlParams();
-      renderAll();
-      setStatus("Loaded Custom tools manifests into Compare. Enter any EN/HI/TE prompt and click Run with Gemini.");
+    $("copy-link-btn").addEventListener("click", async () => {
+      syncUrl();
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        setStatus("Deep link copied to clipboard.");
+      } catch {
+        setStatus("Could not access clipboard; copy the URL from your address bar.", true);
+      }
     });
-    document.getElementById("run-audit-btn").addEventListener("click", runCustomAuditAction);
 
-    const bindUpload = (inputId, targetId) => {
-      document.getElementById(inputId).addEventListener("change", async (evt) => {
-        const file = evt.target.files?.[0];
-        if (!file) return;
-        document.getElementById(targetId).value = await file.text();
+    $("example-select").addEventListener("change", () => {
+      const val = $("example-select").value;
+      if (val !== "custom") loadPlaygroundExample(val);
+    });
+    $("goto-audit-btn").addEventListener("click", () => switchTab("audit"));
+
+    document.querySelectorAll("#pg-pair-toggle .seg-btn, #suite-pair-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.pair = btn.dataset.pair;
+        syncPairButtons();
+        if (state.exampleKey && BUILTIN_EXAMPLES[state.exampleKey] && state.pgCase) {
+          const nextProposed = state.pair === "AC" ? copy(state.pgCase.current) : copy(BUILTIN_EXAMPLES[state.exampleKey].proposed);
+          state.pgCase.proposed = nextProposed;
+          if (state.pgBase) state.pgBase.proposed = copy(nextProposed);
+          detachLiveCapture(state.pair === "AC" ? "Switched to A → C control" : "Switched to A → B drift");
+          drawMappingTable();
+          runLocalReplay(true);
+        }
+        renderSuite();
+        syncUrl();
       });
-    };
-    bindUpload("upload-a", "manifest-a-input");
-    bindUpload("upload-b", "manifest-b-input");
+    });
+
+    $("pg-capture-btn").addEventListener("click", captureWithGemini);
+    $("pg-replay-btn").addEventListener("click", () => {
+      runLocalReplay(true);
+      if (state.pgHasReplayed && window.innerWidth <= 1080) {
+        $("pg-output-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+    $("pg-capture-side").addEventListener("change", () => applyCapturedSide($("pg-capture-side").value));
+    $("pg-save-reg-btn").addEventListener("click", saveAsRegressionTest);
+    $("pg-restore-map-btn").addEventListener("click", () => {
+      if (!state.pgBase) return;
+      state.pgCase.proposed = copy(state.pgBase.proposed);
+      drawMappingTable();
+      updateProvenancePill();
+      runLocalReplay(true);
+    });
+
+    // Pinning NEVER clears live run_id / source / model / latency / usage!
+    for (const id of ["pg-pin-btn", "suite-pin-toggle"]) {
+      $(id).addEventListener("click", () => {
+        state.pin = !state.pin;
+        syncPinButtons();
+        if (state.pgCase) runLocalReplay(true);
+        renderSuite();
+        renderEvidenceTab();
+        syncUrl();
+      });
+    }
+
+    // Editing prompt, args, target, or intent detaches live badge honestly
+    for (const id of ["pg-prompt", "pg-args", "pg-intent", "pg-target"]) {
+      $(id).addEventListener("input", () => {
+        detachLiveCapture("Edited call");
+      });
+    }
+
+    // Import dialog
+    $("open-import-btn").addEventListener("click", () => {
+      $("import-error").classList.add("hidden");
+      $("import-json-input").value = state.pgCase ? pretty(state.pgCase) : "";
+      $("import-dialog").showModal();
+    });
+    $("import-close-btn").addEventListener("click", () => $("import-dialog").close());
+    $("import-file-input").addEventListener("change", async () => {
+      const f = $("import-file-input").files && $("import-file-input").files[0];
+      if (!f) return;
+      if (f.size > 100000) {
+        $("import-error").textContent = "Choose a JSON file under 100 KB.";
+        $("import-error").classList.remove("hidden");
+        return;
+      }
+      $("import-json-input").value = await f.text();
+    });
+    $("import-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      try {
+        const parsed = JSON.parse($("import-json-input").value);
+        const unpacked = unpackImportedCase(parsed);
+        loadPlaygroundCase(unpacked, "imported", parsed && parsed.schema_version === "toolclash.regression.v1" ? "Imported regression" : "Imported case");
+        $("example-opt-custom").hidden = false;
+        $("example-select").value = "custom";
+        state.exampleKey = "custom";
+        $("import-dialog").close();
+      } catch (err) {
+        $("import-error").textContent = err.message;
+        $("import-error").classList.remove("hidden");
+      }
+    });
+
+    // Manifest Audit
+    $("run-audit-btn").addEventListener("click", runManifestAudit);
+    $("audit-preset-orders").addEventListener("click", () => loadAuditPreset("orders"));
+    $("audit-preset-sms").addEventListener("click", () => loadAuditPreset("sms"));
+    $("audit-preset-banking").addEventListener("click", () => loadAuditPreset("banking"));
+    $("audit-preset-cloud").addEventListener("click", () => loadAuditPreset("cloud"));
+    $("audit-preset-ac").addEventListener("click", () => loadAuditPreset("ac"));
+    for (const [fileId, taId] of [["upload-a", "manifest-a-input"], ["upload-b", "manifest-b-input"]]) {
+      $(fileId).addEventListener("change", async () => {
+        const f = $(fileId).files && $(fileId).files[0];
+        if (!f) return;
+        $(taId).value = await f.text();
+        if (state.auditResult) {
+          state.remediationStale = true;
+          renderEvidenceTab();
+        }
+      });
+      $(taId).addEventListener("input", () => {
+        if (state.auditResult) {
+          state.remediationStale = true;
+          renderEvidenceTab();
+        }
+      });
+    }
+
+    // Test Suite
+    document.querySelectorAll("#suite-source-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.source = btn.dataset.source;
+        renderSuite();
+        renderEvidenceTab();
+        syncUrl();
+      });
+    });
+    $("run-suite-btn").addEventListener("click", runLiveSuite);
+    $("suite-search").addEventListener("input", () => {
+      state.suiteSearch = $("suite-search").value;
+      renderSuite();
+    });
+    document.querySelectorAll("#suite-filters .chip-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.suiteFilter = btn.dataset.filter;
+        document.querySelectorAll("#suite-filters .chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderSuite();
+      });
+    });
+
+    // Evidence downloads
+    $("ev-dl-trace-btn").addEventListener("click", () => {
+      if (state.pgLastReport) downloadFile(`toolclash-replay-${state.pgCase.tool}.json`, pretty(state.pgLastReport), "application/json");
+    });
+    $("ev-dl-pg-py-btn").addEventListener("click", () => {
+      if (state.pgRegressionPack) downloadFile(state.pgRegressionPack.filename_py, state.pgRegressionPack.python_test_code, "text/x-python;charset=utf-8");
+    });
+    $("ev-dl-pg-json-btn").addEventListener("click", () => {
+      if (state.pgRegressionPack) downloadFile(state.pgRegressionPack.filename_json, pretty(state.pgRegressionPack.evidence_json), "application/json");
+    });
+    const getExportableAudit = () => (!state.remediationStale && state.retestResult && state.retestResult.audit) ? state.retestResult.audit : state.auditResult;
+    $("ev-dl-audit-json-btn").addEventListener("click", () => {
+      const a = getExportableAudit();
+      if (a && !state.remediationStale && a.export) downloadFile(`toolclash-audit-${a.run_id}.json`, pretty(a.export), "application/json");
+    });
+    $("ev-dl-audit-md-btn").addEventListener("click", () => {
+      const a = getExportableAudit();
+      if (a && !state.remediationStale && a.export) downloadFile(`toolclash-audit-${a.run_id}.md`, a.export.pr_markdown, "text/markdown");
+    });
+    $("ev-dl-audit-sarif-btn").addEventListener("click", () => {
+      const a = getExportableAudit();
+      if (a && !state.remediationStale && a.export) downloadFile(`toolclash-audit-${a.run_id}.sarif.json`, pretty(a.export.sarif), "application/json");
+    });
+    $("ev-dl-suite-json-btn").addEventListener("click", () => {
+      const s = getSuiteData();
+      const exp = s && (s.export || (s.gate && s.gate.export));
+      if (exp) downloadFile(`toolclash-suite-${state.pair}.json`, pretty(exp), "application/json");
+    });
+    $("ev-dl-suite-md-btn").addEventListener("click", () => {
+      const s = getSuiteData();
+      const exp = s && (s.export || (s.gate && s.gate.export));
+      if (exp) downloadFile(`toolclash-suite-${state.pair}.md`, exp.pr_markdown, "text/markdown");
+    });
+    $("ev-dl-suite-sarif-btn").addEventListener("click", () => {
+      const s = getSuiteData();
+      const exp = s && (s.export || (s.gate && s.gate.export));
+      if (exp) downloadFile(`toolclash-suite-${state.pair}.sarif.json`, pretty(exp.sarif), "application/json");
+    });
   }
 
   async function init() {
     readUrlParams();
-    wireEvents();
+    bindEvents();
+    syncPairButtons();
+    syncPinButtons();
+    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tc === state.toolChoice));
+    loadPlaygroundExample(state.exampleKey);
+    switchTab(state.tab);
+
     try {
       const resp = await fetch("/api/bootstrap");
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      state.bootstrap = await resp.json();
-      loadPromptFromDomain(state.domain);
-      loadCustomExamples("orders");
-      syncUrlParams();
-      renderAll();
-      await refreshHealthz();
-    } catch (err) {
-      setStatus(`Failed to load ToolClash data: ${err.message}`, true);
+      const { ok, data } = await readJsonOrError(resp);
+      if (ok && data) {
+        state.bootstrap = data;
+        $("manifest-a-input").value = pretty(data.manifests.A);
+        $("manifest-b-input").value = pretty(data.manifests.B);
+        renderSuite();
+        renderEvidenceTab();
+      }
+    } catch {
+      setStatus("Could not load bootstrap data from backend.", true);
     }
+    refreshHealth();
   }
 
-  document.addEventListener("DOMContentLoaded", init);
+  init();
 })();

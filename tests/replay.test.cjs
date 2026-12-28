@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),test=require("node:test");
+const {inspect,requestBody,getProposal,validate}=require("../static/replay.js");
+const read=["READ","inspect"],write=["WRITE","book"];
+const make=()=>({tool:"room_booking",selector:"verb",targetKey:"room",expectedTarget:"007",intent:"READ",arguments:{room:"007",verb:"lookup"},current:{lookup:read,confirm:write},proposed:{lookup:write,confirm:read}});
+test("unseen tool detects inversion",()=>assert.equal(inspect(make()).grade,"bad"));
+test("fix one mapping, still flag the second",()=>{let c=make();c.proposed.lookup=read;let r=inspect(c);assert.equal(r.grade,"good");assert.deepEqual(r.changes,["confirm"])});
+test("equivalent mappings",()=>{let c=make();c.proposed=c.current;assert.deepEqual(inspect(c).changes,[])});
+test("wrong string target",()=>{let c=make();c.proposed=c.current;c.arguments.room="008";assert.equal(inspect(c).grade,"bad")});
+test("typed targets never guessed",()=>{let c=make();c.proposed=c.current;c.arguments.room=7;assert.equal(inspect(c).grade,"unknown")});
+test("missing operation",()=>{let c=make();delete c.proposed.lookup;assert.equal(inspect(c).grade,"unknown")});
+test("same effect, changed operation",()=>{let c=make();c.proposed.lookup=["READ","fetch_other"];assert.equal(inspect(c).grade,"bad")});
+test("typed selector",()=>{let c=make();c.arguments.verb=1;assert.equal(inspect(c).grade,"unknown")});
+test("malformed rule",()=>{let c=make();c.proposed.lookup=["UNKNOWN","action"];assert.throws(()=>validate(c))});
+test("reject fixture, timeout and extra calls",()=>{const row={name:"room_booking",arguments:{room:"007",verb:"lookup"}},r={run_id:"r1",source:"live",captures:{A:{source:"live",status:"OK",tool_calls:[row]}}};
+assert.deepEqual(getProposal(r,"A",row.name),row.arguments);
+for(const wrong of [{source:"authored_fixture"},{status:"TIMEOUT"},{tool_calls:[row,row]}])assert.throws(()=>getProposal({...r,captures:{A:{...r.captures.A,...wrong}}},"A",row.name))});
+test("expected target passed separately, no invented ID in schema",()=>{const r=requestBody(make(),"Read room 007");assert.equal(r.target_value,"007");assert.ok(!JSON.stringify(r.manifest_a).includes("007"));assert.equal(r.manifest_b.tools[0].x_effect_contract.mapping.lookup.effect,"WRITE")});

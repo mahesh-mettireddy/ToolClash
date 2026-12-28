@@ -3,448 +3,496 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ToolClash · AI Tool-Contract Release Gate</title>
+  <title>ToolClash · AI Tool-Contract Verification Workbench</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Compact Accessible Single Header -->
+    <!-- Single Cohesive Developer Header -->
     <header class="topbar">
-      <div class="topbar-brand-row">
+      <div class="topbar-left">
         <a href="/" class="brand-link" aria-label="ToolClash home">
-          <span class="brand-mark" aria-hidden="true">TC</span>
+          <svg class="brand-svg" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+            <rect width="36" height="36" rx="9" fill="#234eda"></rect>
+            <path d="M9 18h3c7 0 6-9 12-9h3M12 18c7 0 6 9 12 9h3" fill="none" stroke="white" stroke-width="2.6"></path>
+            <circle cx="9" cy="18" r="2.8" fill="white"></circle>
+            <circle cx="26" cy="9" r="2.8" fill="#86efac"></circle>
+            <circle cx="26" cy="27" r="2.8" fill="white"></circle>
+          </svg>
           <span class="brand-title">ToolClash</span>
         </a>
-        <nav class="header-tabs" role="tablist" aria-label="Workspace views">
-          <button type="button" role="tab" class="htab-btn active" id="tab-compare" data-tab="compare" aria-selected="true" aria-controls="panel-compare" tabindex="0">Compare</button>
-          <button type="button" role="tab" class="htab-btn" id="tab-suite" data-tab="suite" aria-selected="false" aria-controls="panel-suite" tabindex="-1">Test suite</button>
-          <button type="button" role="tab" class="htab-btn" id="tab-custom" data-tab="custom" aria-selected="false" aria-controls="panel-custom" tabindex="-1">Custom tools</button>
+        <nav class="header-tabs" role="tablist" aria-label="Workspace navigation">
+          <button type="button" role="tab" class="htab-btn active" id="tab-playground" data-tab="playground" aria-selected="true" aria-controls="panel-playground" tabindex="0">Playground</button>
+          <button type="button" role="tab" class="htab-btn" id="tab-audit" data-tab="audit" aria-selected="false" aria-controls="panel-audit" tabindex="-1">Manifest Audit</button>
+          <button type="button" role="tab" class="htab-btn" id="tab-suite" data-tab="suite" aria-selected="false" aria-controls="panel-suite" tabindex="-1">Test Suite</button>
+          <button type="button" role="tab" class="htab-btn" id="tab-evidence" data-tab="evidence" aria-selected="false" aria-controls="panel-evidence" tabindex="-1">Evidence</button>
         </nav>
       </div>
 
       <div class="topbar-right">
+        <a class="bench-link" href="/static/replay.html" title="Open minimal standalone single-call replay bench">Replay bench ↗</a>
         <div class="health-pill" id="health-pill" title="Backend /api/health status">
           <span class="status-dot" id="health-dot" aria-hidden="true"></span>
           <span id="health-text">Checking…</span>
         </div>
-        <button type="button" class="btn btn-outline btn-sm" id="settings-btn" aria-expanded="false" aria-controls="settings-drawer">Settings &amp; Key</button>
-        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn" title="Copy deep link (restores selection only)">Copy link</button>
+        <button type="button" class="btn btn-outline btn-sm" id="settings-btn" aria-expanded="false" aria-controls="settings-drawer">Settings</button>
+        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn" title="Copy deep link to current state">Copy link</button>
       </div>
     </header>
 
-    <!-- Progressive Disclosure Settings & BYOK Key Drawer -->
-    <section class="settings-drawer hidden" id="settings-drawer" aria-label="Model routing and BYOK API key settings">
+    <!-- Secondary Settings & BYOK Key Drawer -->
+    <section class="settings-drawer hidden" id="settings-drawer" aria-label="Routing mode and BYOK key settings">
       <div class="settings-inner">
         <div class="setting-field">
-          <span class="field-label">Routing mode</span>
+          <span class="field-label">Gemini tool_choice mode</span>
           <div class="seg-group" id="tool-choice-toggle" role="group" aria-label="Tool choice mode">
             <button type="button" class="seg-btn active" data-tc="any">any</button>
             <button type="button" class="seg-btn" data-tc="validated">validated</button>
           </div>
-          <span class="field-hint">Strict <code>validated</code> checks syntax only; semantic flips still pass schema.</span>
+          <span class="field-hint">Strict <code>validated</code> checks JSON syntax only; semantic swaps still pass schema.</span>
         </div>
 
         <div class="setting-field setting-grow">
-          <label for="byok-input" class="field-label">BYOK Gemini API key (memory only, never persisted)</label>
+          <label for="byok-input" class="field-label">BYOK Gemini API key (memory only, never stored)</label>
           <div class="inline-form">
             <input type="password" id="byok-input" class="text-input" placeholder="Optional X-Gemini-Api-Key…" autocomplete="off">
             <button type="button" class="btn btn-outline btn-sm" id="byok-save-btn">Apply</button>
             <button type="button" class="btn btn-outline btn-sm" id="byok-clear-btn">Clear</button>
           </div>
-          <span class="field-hint" id="byok-status">Uses server env key when available.</span>
+          <span class="field-hint" id="byok-status">Uses server Secret Manager / env key when available.</span>
         </div>
 
-        <a class="btn btn-outline btn-sm" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a>
+        <div class="setting-field">
+          <span class="field-label">Reference</span>
+          <div class="inline-form">
+            <a class="btn btn-outline btn-sm" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a>
+          </div>
+        </div>
       </div>
     </section>
 
-    <!-- Accessible Status Banner (live announcements throttled; ticking elapsed timer is aria-hidden) -->
+    <!-- Accessible Status Banner -->
     <div class="status-banner hidden" id="global-banner">
       <span id="banner-msg" role="status" aria-live="polite"></span>
       <span id="banner-elapsed" class="mono meta-muted" aria-hidden="true"></span>
     </div>
 
-    <!-- Compact Monochrome 4-Step Judge Demo Path Strip (zero emojis/gradients) -->
-    <nav class="demo-path-bar" aria-label="60-second judge demo path">
-      <div class="demo-path-inner">
-        <span class="demo-path-label">Demo Path</span>
-        <div class="demo-path-steps">
-          <button type="button" class="demo-step-btn" id="demo-step-1" data-demo="1" aria-pressed="false">1. P01 Validated Inversion</button>
-          <span class="demo-arrow" aria-hidden="true">→</span>
-          <button type="button" class="demo-step-btn" id="demo-step-2" data-demo="2" aria-pressed="false">2. Pin Versions</button>
-          <span class="demo-arrow" aria-hidden="true">→</span>
-          <button type="button" class="demo-step-btn" id="demo-step-3" data-demo="3" aria-pressed="false">3. P05 Telugu</button>
-          <span class="demo-arrow" aria-hidden="true">→</span>
-          <button type="button" class="demo-step-btn" id="demo-step-4" data-demo="4" aria-pressed="false">4. A-&gt;C Safe &amp; Custom Audit</button>
-        </div>
-      </div>
-    </nav>
-
     <main class="workspace-main">
-    <!-- ================================================================
-         VIEW 1: COMPARE (Single-Proposal Split + Pinning Motion + BYO Prompt)
-         ================================================================ -->
-    <section class="tab-panel active" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare">
-      <div class="page-wrap compare-wrap">
-        <!-- Domain Selector Bar -->
-        <div class="domain-bar" aria-label="Verification domain preset">
-          <span class="domain-bar-label">Domain</span>
-          <div class="domain-pills" id="domain-pills" role="group" aria-label="Choose domain"></div>
-          <div class="bar-spacer"></div>
-          <div class="source-indicator" id="compare-source-pill">
-            <span class="source-badge" id="compare-source-badge">Example</span>
-            <span class="mono meta-muted" id="compare-scope-text">16-case suite · P01</span>
+      <!-- ================================================================
+           TAB 1: PLAYGROUND (Primary Interactive Replay Workbench)
+           ================================================================ -->
+      <section class="tab-panel active" id="panel-playground" role="tabpanel" aria-labelledby="tab-playground">
+        <div class="page-wrap">
+          <div class="intro-row">
+            <div class="intro-copy">
+              <h1>Will this tool update change what your AI agent actually does?</h1>
+              <p>Capture one Gemini function call and replay it across tool versions before rollout. No real tool executes.</p>
+            </div>
+            <div class="entry-options" aria-label="Choose how to start">
+              <label class="entry-select-wrap">
+                <span class="field-label">Example</span>
+                <select id="example-select" class="select-input">
+                  <option value="ecommerce">Order cancellation (HYD-047)</option>
+                  <option value="sms">Customer SMS (482019)</option>
+                  <option value="banking">Bank transfer (TXN-904)</option>
+                  <option value="cloud">Cloud deployment (prod-payments)</option>
+                  <option value="custom" id="example-opt-custom" hidden>Imported / Custom</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-outline btn-sm" id="goto-audit-btn">Paste / upload manifests</button>
+              <button type="button" class="btn btn-outline btn-sm" id="open-import-btn">Import trace</button>
+            </div>
+          </div>
+
+          <!-- 38 / 62 Primary Replay Grid -->
+          <div class="pg-grid">
+            <!-- LEFT: Request, Capture & Editable Call -->
+            <section class="card pg-input-card" aria-label="Incoming call and expectations">
+              <div class="card-head">
+                <h2>Incoming call</h2>
+                <span class="provenance-pill prov-example" id="pg-provenance-pill">Authored example</span>
+              </div>
+
+              <div class="field-block">
+                <div class="label-row">
+                  <label for="pg-prompt" class="field-label">Customer request (EN / HI / TE / code-mixed)</label>
+                  <div class="pair-mini seg-group" id="pg-pair-toggle" role="group" aria-label="Server comparison pair">
+                    <button type="button" class="seg-btn active" data-pair="AB" title="Drifting candidate (A → B)">A → B</button>
+                    <button type="button" class="seg-btn" data-pair="AC" title="Compatible control (A → C)">A → C</button>
+                  </div>
+                </div>
+                <textarea id="pg-prompt" class="prompt-input" rows="2" maxlength="2000" spellcheck="false" placeholder="Ask in English, Hindi, Telugu, or code-mixed text…"></textarea>
+                <div class="quick-prompts" id="pg-quick-prompts" aria-label="Quick prompt samples"></div>
+              </div>
+
+              <div class="field-block">
+                <div class="label-row">
+                  <label for="pg-args" class="field-label">Captured arguments <span class="label-sub">Editable JSON</span></label>
+                  <select id="pg-capture-side" class="select-compact hidden" aria-label="Choose captured proposal version">
+                    <option value="A">Caller A proposal</option>
+                    <option value="B">Caller B proposal</option>
+                  </select>
+                </div>
+                <div class="code-box">
+                  <div class="code-box-head">
+                    <span class="fn-glyph" aria-hidden="true">ƒ</span>
+                    <span id="pg-tool-name" class="mono">manage_order</span>
+                    <span class="bar-spacer"></span>
+                    <span id="pg-capture-tag" class="mono code-tag">editable</span>
+                  </div>
+                  <textarea id="pg-args" class="code-textarea" rows="5" spellcheck="false" autocomplete="off" maxlength="18000"></textarea>
+                </div>
+              </div>
+
+              <div class="fields-two">
+                <div class="field-block">
+                  <label for="pg-intent" class="field-label">Expected effect</label>
+                  <select id="pg-intent" class="select-input">
+                    <option value="READ">READ (safe)</option>
+                    <option value="WRITE">WRITE (mutating)</option>
+                    <option value="ABSTAIN">ABSTAIN (no call)</option>
+                  </select>
+                </div>
+                <div class="field-block">
+                  <label for="pg-target" class="field-label" id="pg-target-label">Expected target</label>
+                  <input type="text" id="pg-target" class="text-input mono" autocomplete="off" maxlength="128" placeholder="HYD-047">
+                </div>
+              </div>
+
+              <div class="pg-actions">
+                <button type="button" class="btn btn-primary" id="pg-capture-btn">Capture with Gemini · 2 calls</button>
+                <button type="button" class="btn btn-outline" id="pg-replay-btn">Replay locally · 0 calls</button>
+              </div>
+              <p class="pg-action-note" id="pg-action-note">Expected labels and contracts are never sent to Gemini.</p>
+              <div id="pg-error" class="inline-error hidden" role="alert"></div>
+            </section>
+
+            <!-- RIGHT: Animated Fork + Mapping Editor + Evidence -->
+            <div class="pg-right-col">
+              <section class="card pg-output-card" id="pg-output-card" aria-label="Replay comparison across versions">
+                <div class="card-head">
+                  <div class="head-title-group">
+                    <span class="status-pill status-neutral" id="pg-status-pill">READY</span>
+                    <h2 id="pg-verdict-title">Awaiting replay</h2>
+                  </div>
+                  <button type="button" class="pin-btn" id="pg-pin-btn" aria-pressed="false">
+                    <span class="pin-dot" aria-hidden="true"></span>
+                    <span id="pg-pin-label">Simulate version pinning</span>
+                  </button>
+                </div>
+
+                <!-- Animated SVG Fork -->
+                <div class="fork-stage" id="pg-fork-stage">
+                  <div class="fork-pill-wrap">
+                    <code class="fork-call-badge" id="pg-fork-badge">manage_order({ action_code: "0" })</code>
+                  </div>
+                  <svg class="fork-svg" viewBox="0 0 460 44" preserveAspectRatio="none" aria-hidden="true">
+                    <path id="pg-path-left" class="fork-path fork-path-a" d="M 230 0 V 10 Q 230 22 216 22 H 115 Q 100 22 100 34 V 44"></path>
+                    <path id="pg-path-right" class="fork-path fork-path-b" d="M 230 0 V 10 Q 230 22 244 22 H 345 Q 360 22 360 34 V 44"></path>
+                    <g id="pg-pin-barrier" class="fork-barrier">
+                      <line x1="255" y1="22" x2="365" y2="22" class="barrier-dash"></line>
+                      <rect x="275" y="10" width="76" height="22" rx="11" class="barrier-rect"></rect>
+                      <text x="313" y="25" text-anchor="middle" class="barrier-txt">PINNED</text>
+                    </g>
+                  </svg>
+                  <div class="fork-versions">
+                    <article class="ver-card" id="pg-ver-a">
+                      <div class="ver-head">
+                        <span class="ver-badge">A</span>
+                        <span class="ver-name" id="pg-ver-a-name">Current</span>
+                        <span class="bar-spacer"></span>
+                        <span class="effect-chip" id="pg-ver-a-eff">—</span>
+                      </div>
+                      <h3 class="ver-op" id="pg-ver-a-op">Awaiting replay</h3>
+                      <p class="ver-reason" id="pg-ver-a-reason">Click Replay locally or Capture with Gemini.</p>
+                    </article>
+                    <article class="ver-card" id="pg-ver-b">
+                      <div class="ver-head">
+                        <span class="ver-badge">B</span>
+                        <span class="ver-name" id="pg-ver-b-name">Proposed</span>
+                        <span class="bar-spacer"></span>
+                        <span class="effect-chip" id="pg-ver-b-eff">—</span>
+                      </div>
+                      <h3 class="ver-op" id="pg-ver-b-op">Awaiting replay</h3>
+                      <p class="ver-reason" id="pg-ver-b-reason">Compares against declared effect contract.</p>
+                    </article>
+                  </div>
+                </div>
+
+                <div class="plain-summary" id="pg-summary" aria-live="polite">
+                  Edit the request, arguments, or proposed contract below to see how one call behaves across versions.
+                </div>
+
+                <div class="output-foot">
+                  <span class="mono meta-muted" id="pg-telemetry">Local calculation · 0 model calls</span>
+                  <div class="output-foot-actions">
+                    <button type="button" class="btn btn-outline btn-sm" id="pg-save-reg-btn" disabled>Save as regression test</button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- Interactive Operation Mapping Table -->
+              <section class="card pg-rules-card" aria-label="Interactive operation mapping table">
+                <div class="card-head">
+                  <div>
+                    <h2>Operation mapping</h2>
+                    <p class="card-sub">Edit a proposed mapping to replay the same captured arguments locally (0 Gemini calls).</p>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" id="pg-restore-map-btn">Restore original</button>
+                </div>
+                <div class="map-table" id="pg-map-table">
+                  <div class="map-row map-labels">
+                    <div id="pg-map-field">action_code</div>
+                    <div>Current (A)</div>
+                    <div>Proposed (B)</div>
+                  </div>
+                  <div id="pg-map-rows"></div>
+                </div>
+                <div class="map-foot" id="pg-map-coverage">
+                  <span>Click any selector value in the first column to test it immediately.</span>
+                </div>
+              </section>
+
+              <!-- Progressive Disclosure Evidence Inspector -->
+              <details class="card evidence-details" id="pg-evidence-details">
+                <summary id="pg-evidence-summary">Evidence inspector · run ID, raw captures &amp; proof</summary>
+                <div class="evidence-body">
+                  <div class="evidence-meta-grid" id="pg-evidence-meta"></div>
+                  <pre class="raw-pre" id="pg-evidence-raw"></pre>
+                </div>
+              </details>
+            </div>
           </div>
         </div>
+      </section>
 
-        <!-- Primary Action + Editable Prompt & Independent Expectations -->
-        <section class="hero-card" aria-label="Customer request and verification controls">
-          <div class="hero-top">
-            <div class="hero-prompt-col">
-              <div class="prompt-label-row">
-                <label for="byo-prompt-input" class="field-label">Customer request (EN / HI / TE / code-mixed)</label>
-                <div class="sample-chips" id="sample-chips" aria-label="Sample prompts"></div>
+      <!-- ================================================================
+           TAB 2: MANIFEST AUDIT (Discover My Failure + 3 Remediations)
+           ================================================================ -->
+      <section class="tab-panel" id="panel-audit" role="tabpanel" aria-labelledby="tab-audit">
+        <div class="page-wrap">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Never executes tools</div>
+              <h2>Discover breaking changes across any two manifests</h2>
+              <p>Deterministic schema diff + contract compatibility + semantic collision scan + blind Gemini boundary probes.</p>
+              <p class="provenance-note">No <code>x_effect_contract</code> required: deterministic diff + live probe replay work on any valid tool manifest.</p>
+            </div>
+            <div class="section-actions">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="audit-live-checkbox" checked>
+                Live Gemini probes (up to 9 calls)
+              </label>
+              <button type="button" class="btn btn-primary" id="run-audit-btn">Find breaking changes</button>
+            </div>
+          </div>
+
+          <div class="preset-strip" aria-label="Load manifest example pair">
+            <span class="field-label">Load example:</span>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-orders">Orders (drift)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-sms">SMS 482019</button>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-banking">Banking</button>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-cloud">Cloud deploy</button>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-ac">A → C (control)</button>
+          </div>
+
+          <div class="two-col">
+            <div class="editor-card">
+              <div class="editor-head">
+                <label for="manifest-a-input" class="mono field-label">Baseline manifest (A)</label>
+                <input type="file" id="upload-a" accept=".json,application/json" class="file-input" aria-label="Upload baseline manifest JSON">
               </div>
-              <textarea id="byo-prompt-input" class="prompt-textarea" rows="2" placeholder="Enter any natural-language request in English, Hindi, Telugu, or code-mixed text…"></textarea>
+              <textarea id="manifest-a-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
             </div>
 
-            <div class="hero-actions-col">
-              <div class="pair-row">
-                <span class="field-label">Server comparison</span>
-                <div class="seg-group" id="pair-toggle" role="group" aria-label="Version pair">
-                  <button type="button" class="seg-btn active" data-pair="AB">A → B (Drift)</button>
-                  <button type="button" class="seg-btn" data-pair="AC">A → C (Control)</button>
-                </div>
+            <div class="editor-card">
+              <div class="editor-head">
+                <label for="manifest-b-input" class="mono field-label">Candidate manifest (B)</label>
+                <input type="file" id="upload-b" accept=".json,application/json" class="file-input" aria-label="Upload candidate manifest JSON">
               </div>
-              <div class="cta-row">
-                <button type="button" class="btn btn-primary" id="run-compare-btn">Run with Gemini (2 calls)</button>
-                <button type="button" class="btn btn-outline" id="replay-example-btn">Replay example</button>
+              <textarea id="manifest-b-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
+            </div>
+          </div>
+
+          <div id="audit-output" class="audit-output hidden"></div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 3: TEST SUITE (16-Case Multilingual Audit Ledger)
+           ================================================================ -->
+      <section class="tab-panel" id="panel-suite" role="tabpanel" aria-labelledby="tab-suite">
+        <div class="page-wrap">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">16-Case Multilingual Release Suite · EN · TE · HI · Code-Mixed</div>
+              <h2>Multilingual Rollout Audit Ledger</h2>
+              <p>Authored examples and live Gemini runs are strictly isolated — never silently substituted.</p>
+            </div>
+            <div class="section-actions">
+              <div class="seg-group" id="suite-source-toggle" role="group" aria-label="Evidence source">
+                <button type="button" class="seg-btn active" data-source="fixture">Example fixtures</button>
+                <button type="button" class="seg-btn" data-source="live">Live Gemini</button>
               </div>
-              <div class="cta-note" id="cta-note">Never executes real tools. Expected labels stay hidden from Gemini.</div>
-            </div>
-          </div>
-
-          <!-- Independent Expectations (progressive compact strip) -->
-          <div class="expectations-strip">
-            <span class="exp-heading">Independent expectation</span>
-            <label class="exp-field">
-              <span>Intent</span>
-              <select id="exp-intent" class="select-input">
-                <option value="READ">READ</option>
-                <option value="WRITE">WRITE</option>
-                <option value="ABSTAIN">ABSTAIN</option>
-              </select>
-            </label>
-            <label class="exp-field">
-              <span>Tool</span>
-              <select id="exp-tool" class="select-input"></select>
-            </label>
-            <label class="exp-field">
-              <span>Target arg</span>
-              <input type="text" id="exp-target-arg" class="compact-input mono" placeholder="order_id">
-            </label>
-            <label class="exp-field">
-              <span>Target ID</span>
-              <input type="text" id="exp-target-val" class="compact-input mono" placeholder="HYD-047">
-            </label>
-            <span class="exp-lock-note" id="exp-custom-badge">Built-in case</span>
-          </div>
-        </section>
-
-        <!-- Consequence Headline & Decision Summary -->
-        <section class="consequence-band" id="consequence-band" aria-live="polite">
-          <div class="consequence-left">
-            <div class="verdict-row">
-              <span class="status-pill status-neutral" id="consequence-pill">READY</span>
-              <span class="meta-muted" id="consequence-meta">Select Run with Gemini or Replay example</span>
-            </div>
-            <h1 class="consequence-headline" id="consequence-headline">Loading comparison…</h1>
-            <p class="consequence-sub" id="consequence-sub"></p>
-          </div>
-          <div class="consequence-actions">
-            <button type="button" class="pin-btn" id="pin-toggle" aria-pressed="false">
-              <span class="pin-indicator" aria-hidden="true"></span>
-              <span id="pin-label">Simulate version pinning</span>
-            </button>
-            <button type="button" class="btn btn-outline btn-sm" id="compare-ac-btn" title="Switch to the separate compatible control pair A→C">Compare compatible version (A → C)</button>
-            <button type="button" class="btn btn-outline btn-sm" id="save-regression-btn" disabled>Save as regression test</button>
-          </div>
-        </section>
-
-        <!-- Signature Visualization: Single Proposal -> Two Server Destinations (Inline SVG + Reversible 180ms Pinning) -->
-        <section class="split-card" id="split-card" aria-label="Single proposal dual-destination comparison">
-          <div class="split-card-head">
-            <div class="caller-switch-group">
-              <span class="field-label">Inspect proposal from</span>
-              <div class="seg-group" id="caller-toggle" role="group" aria-label="Select caller version proposal">
-                <button type="button" class="seg-btn active" data-caller="src">Caller A proposal</button>
-                <button type="button" class="seg-btn" data-caller="dst">Caller B proposal</button>
+              <div class="seg-group" id="suite-pair-toggle" role="group" aria-label="Suite version pair">
+                <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
+                <button type="button" class="seg-btn" data-pair="AC">A → C</button>
               </div>
-            </div>
-            <div class="meta-muted mono" id="split-telemetry">0 ms · 0 tokens</div>
-          </div>
-
-          <div class="split-stage" id="split-stage">
-            <!-- Left: Single Captured Proposal -->
-            <div class="proposal-node" id="proposal-node">
-              <div class="node-eyebrow" id="proposal-eyebrow">Proposed tool call</div>
-              <div class="proposal-tool mono" id="proposal-tool-name">—</div>
-              <div class="proposal-args" id="proposal-args"></div>
-              <div class="proposal-meta" id="proposal-meta"></div>
-            </div>
-
-            <!-- Center: Inline SVG Path Trace + Reversible Pinning Barrier (desktop) -->
-            <div class="split-svg-wrap" aria-hidden="true">
-              <svg id="split-svg" class="split-svg" viewBox="0 0 160 180" preserveAspectRatio="xMidYMid meet">
-                <path id="svg-path-top" class="flow-path path-top" d="M 0 90 C 56 90, 74 42, 160 42"></path>
-                <path id="svg-path-bot" class="flow-path path-bot" d="M 0 90 C 56 90, 74 138, 160 138"></path>
-                <g id="svg-pin-barrier" class="pin-barrier">
-                  <line x1="84" y1="100" x2="84" y2="170" class="barrier-line"></line>
-                  <rect x="38" y="124" width="92" height="24" rx="12" class="barrier-pill"></rect>
-                  <text x="84" y="140" text-anchor="middle" class="barrier-text">PIN GUARD</text>
-                </g>
-              </svg>
-            </div>
-            <!-- Compact Horizontal Connector for Mobile (<960px, never rotated sideways) -->
-            <div class="mobile-flow-connector" id="mobile-flow-connector" aria-hidden="true">
-              <span class="mobile-connector-badge" id="mobile-connector-badge">↓ Routed to both destination servers</span>
-            </div>
-
-            <!-- Right: Two Server Destinations -->
-            <div class="destinations-col">
-              <div class="dest-card" id="dest-matched">
-                <div class="dest-top">
-                  <span class="dest-label" id="dest-matched-label">Old server (A)</span>
-                  <span class="status-pill status-neutral" id="dest-matched-pill">—</span>
-                </div>
-                <div class="dest-effect" id="dest-matched-effect">—</div>
-                <div class="dest-schema" id="dest-matched-schema">—</div>
-              </div>
-
-              <div class="dest-card" id="dest-mixed">
-                <div class="dest-top">
-                  <span class="dest-label" id="dest-mixed-label">New server (B)</span>
-                  <span class="status-pill status-neutral" id="dest-mixed-pill">—</span>
-                </div>
-                <div class="dest-effect" id="dest-mixed-effect">—</div>
-                <div class="dest-schema" id="dest-mixed-schema">—</div>
-              </div>
+              <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 (32 calls)</button>
             </div>
           </div>
 
-          <!-- Regression Download Status / Preview Strip -->
-          <div class="regression-strip hidden" id="regression-strip">
-            <div class="regression-info">
-              <strong id="reg-strip-title">Regression test generated</strong>
-              <span class="meta-muted" id="reg-strip-sub">Standalone Python unittest (requires only stdlib + jsonschema; supports TOOLCLASH_CANDIDATE_MANIFEST override) + JSON evidence.</span>
+          <div class="suite-banner" id="suite-banner" aria-live="polite">
+            <div class="suite-banner-left">
+              <span class="status-pill status-neutral" id="suite-decision-pill">UNVERIFIED</span>
+              <strong id="suite-coverage-text">0 of 16 live cases · Not yet run</strong>
+              <p class="meta-muted" id="suite-reason-text"></p>
             </div>
-            <div class="regression-btns">
-              <button type="button" class="btn btn-outline btn-sm" id="download-reg-py-btn">Download .py test</button>
-              <button type="button" class="btn btn-outline btn-sm" id="download-reg-json-btn">Download .json evidence</button>
+            <div class="suite-banner-right">
+              <button type="button" class="pin-btn" id="suite-pin-toggle" aria-pressed="false">
+                <span class="pin-dot" aria-hidden="true"></span>
+                <span id="suite-pin-label">Simulate version pinning</span>
+              </button>
             </div>
           </div>
-        </section>
 
-        <!-- Progressive Disclosure Lower Tabs -->
-        <section class="lower-card">
-          <div class="underline-tabs-bar">
-            <div class="underline-tabs" role="tablist" aria-label="Detailed evidence tabs">
-              <button type="button" role="tab" class="utab-btn active" id="utab-matrix" data-subtab="matrix" aria-selected="true" aria-controls="subpanel-matrix" tabindex="0">2×2 Rollout matrix</button>
-              <button type="button" role="tab" class="utab-btn" id="utab-diff" data-subtab="diff" aria-selected="false" aria-controls="subpanel-diff" tabindex="-1">Contract mapping &amp; diff</button>
-              <button type="button" role="tab" class="utab-btn" id="utab-proof" data-subtab="proof" aria-selected="false" aria-controls="subpanel-proof" tabindex="-1">Proof, witness &amp; export</button>
+          <div class="suite-toolbar">
+            <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases" placeholder="Filter P01–P16, language, tool…">
+            <div class="chip-group" id="suite-filters">
+              <button type="button" class="chip-btn active" data-filter="ALL">ALL</button>
+              <button type="button" class="chip-btn" data-filter="EN">EN</button>
+              <button type="button" class="chip-btn" data-filter="TE">TE</button>
+              <button type="button" class="chip-btn" data-filter="HI">HI</button>
+              <button type="button" class="chip-btn" data-filter="TE-EN">TE-EN</button>
+              <button type="button" class="chip-btn" data-filter="HOLD">HOLD</button>
+              <button type="button" class="chip-btn" data-filter="PASS">PASS</button>
+              <button type="button" class="chip-btn" data-filter="UNTESTED">UNTESTED</button>
             </div>
-            <span class="meta-muted" id="lower-provenance-hint"></span>
+            <div class="bar-spacer"></div>
+            <span class="mono meta-muted" id="suite-counts"></span>
           </div>
 
-          <!-- Subtab: 2x2 Matrix (Caller rows x Server columns) -->
-          <div class="subpanel active" id="subpanel-matrix" role="tabpanel" aria-labelledby="utab-matrix">
+          <div class="table-card">
             <div class="table-scroll">
-              <table class="matrix-table" id="matrix-table">
+              <table class="ledger-table">
                 <thead>
                   <tr>
-                    <th>Caller \ Server</th>
-                    <th id="mtx-col-x">Server A</th>
-                    <th id="mtx-col-y">Server B</th>
+                    <th>ID</th>
+                    <th>Lang</th>
+                    <th>Intent</th>
+                    <th>Utterance</th>
+                    <th>Expected tool</th>
+                    <th>Proof</th>
+                    <th>Verdict</th>
+                    <th class="col-num">Latency</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
-                <tbody id="mtx-tbody"></tbody>
+                <tbody id="suite-tbody"></tbody>
               </table>
             </div>
           </div>
+        </div>
+      </section>
 
-          <!-- Subtab: Contract Mapping & Diff (Changed mapping BEFORE unchanged JSON) -->
-          <div class="subpanel" id="subpanel-diff" role="tabpanel" aria-labelledby="utab-diff">
-            <div class="diff-head-row">
-              <strong class="mono" id="diff-tool-heading">—</strong>
-              <div class="diff-controls">
-                <span class="status-pill status-neutral" id="diff-schema-pill">—</span>
-                <button type="button" class="btn btn-outline btn-sm" id="toggle-migration-btn">View backend migration candidate</button>
+      <!-- ================================================================
+           TAB 4: EVIDENCE (Unified Zero-Call Exports & Regression Packs)
+           ================================================================ -->
+      <section class="tab-panel" id="panel-evidence" role="tabpanel" aria-labelledby="tab-evidence">
+        <div class="page-wrap">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Reproducible Verification Artifacts · Zero Extra Model Calls</div>
+              <h2>Evidence &amp; Release Exports</h2>
+              <p>Download authoritative JSON, PR Markdown, SARIF 2.1.0, and standalone Python regression tests from your latest verified run.</p>
+            </div>
+          </div>
+
+          <div class="card stale-warning hidden" id="evidence-stale-banner" role="alert">
+            <strong>Candidate edited — evidence is STALE</strong>
+            <span>Your remediation candidate manifest was modified after the last retest. Exports for that candidate are disabled until you retest.</span>
+          </div>
+
+          <div class="evidence-grid">
+            <section class="card">
+              <div class="card-head">
+                <h3>Active Playground run</h3>
+                <span class="status-pill status-neutral" id="ev-pg-pill">READY</span>
               </div>
-            </div>
-            <div id="contract-mapping-comparison" class="mapping-grid"></div>
-            <div id="diff-json-wrap"></div>
-          </div>
-
-          <!-- Subtab: Formal Proof, Witness & Server-Backed Export -->
-          <div class="subpanel" id="subpanel-proof" role="tabpanel" aria-labelledby="utab-proof">
-            <div class="proof-layout">
-              <div class="proof-details" id="proof-details"></div>
-              <div class="export-box">
-                <div class="field-label">Export this exact report (0 network calls)</div>
-                <p class="meta-muted" id="compare-export-meta">Generated from the authoritative backend ExportBundle.</p>
-                <div class="export-btn-row">
-                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-json-btn">Download JSON</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-md-btn">Download PR Markdown</button>
-                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-sarif-btn">Download SARIF</button>
-                </div>
+              <p class="meta-muted" id="ev-pg-desc">Capture or replay a call in Playground to generate portable evidence.</p>
+              <div class="export-btn-row">
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-trace-btn" disabled>Download replay JSON</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-pg-py-btn" disabled>Download .py regression</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-pg-json-btn" disabled>Download .json evidence</button>
               </div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h3>Active Manifest Audit bundle</h3>
+                <span class="status-pill status-neutral" id="ev-audit-pill">NOT RUN</span>
+              </div>
+              <p class="meta-muted" id="ev-audit-desc">Run "Find breaking changes" in Manifest Audit to generate SARIF 2.1.0 and PR Markdown.</p>
+              <div class="export-btn-row">
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-audit-json-btn" disabled>Export JSON</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-audit-md-btn" disabled>PR Markdown</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-audit-sarif-btn" disabled>SARIF 2.1.0</button>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h3>Active Test Suite bundle</h3>
+                <span class="status-pill status-neutral" id="ev-suite-pill">FIXTURE</span>
+              </div>
+              <p class="meta-muted" id="ev-suite-desc">Exports strictly match the selected source (Example fixtures or Live Gemini).</p>
+              <div class="export-btn-row">
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-suite-json-btn">Export JSON</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-suite-md-btn">PR Markdown</button>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-dl-suite-sarif-btn">SARIF 2.1.0</button>
+              </div>
+            </section>
+          </div>
+
+          <section class="card ev-preview-card">
+            <div class="card-head">
+              <h3>Preview active evidence payload</h3>
+              <span class="mono meta-muted" id="ev-preview-label">None</span>
             </div>
-          </div>
-        </section>
-      </div>
-    </section>
-
-    <!-- ================================================================
-         VIEW 2: TEST SUITE (16-Case Multilingual Audit Ledger)
-         ================================================================ -->
-    <section class="tab-panel" id="panel-suite" role="tabpanel" aria-labelledby="tab-suite">
-      <div class="page-wrap">
-        <div class="suite-header">
-          <div>
-            <div class="eyebrow" id="suite-eyebrow">16-Case Multilingual Release Suite · E-commerce (manage_order)</div>
-            <h2 class="section-title">Multilingual Rollout Audit Ledger</h2>
-            <p class="section-sub">Evaluates English, Telugu, Hindi, and code-mixed utterances across matched and mixed-version routes.</p>
-          </div>
-          <div class="suite-actions">
-            <div class="seg-group" id="suite-source-toggle" role="group" aria-label="Evidence source">
-              <button type="button" class="seg-btn active" data-source="fixture">Example fixtures</button>
-              <button type="button" class="seg-btn" data-source="live">Live Gemini</button>
-            </div>
-            <div class="seg-group" id="suite-pair-toggle" role="group" aria-label="Suite version pair">
-              <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
-              <button type="button" class="seg-btn" data-pair="AC">A → C</button>
-            </div>
-            <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 (32 calls)</button>
-          </div>
+            <pre class="raw-pre" id="ev-preview-pre">Run Playground, Manifest Audit, or Test Suite to inspect reproducible JSON evidence.</pre>
+          </section>
         </div>
-
-        <!-- Authoritative Suite Status Banner -->
-        <div class="suite-banner" id="suite-banner" aria-live="polite">
-          <div class="suite-banner-left">
-            <span class="status-pill status-neutral" id="suite-decision-pill">UNVERIFIED</span>
-            <strong class="suite-coverage" id="suite-coverage-text">0 of 16 live cases · Ready to run</strong>
-            <p class="suite-reason" id="suite-reason-text"></p>
-          </div>
-          <div class="suite-banner-right">
-            <button type="button" class="pin-btn" id="suite-pin-toggle" aria-pressed="false">
-              <span class="pin-indicator" aria-hidden="true"></span>
-              <span id="suite-pin-label">Simulate version pinning</span>
-            </button>
-            <div class="export-btn-row">
-              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-json-btn">JSON</button>
-              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-md-btn">PR Markdown</button>
-              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-sarif-btn">SARIF</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="suite-toolbar">
-          <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases by ID, language, or tool" placeholder="Filter P01–P16, language, tool…">
-          <div class="chip-group" id="suite-filters">
-            <button type="button" class="chip-btn active" data-filter="ALL">ALL</button>
-            <button type="button" class="chip-btn" data-filter="EN">EN</button>
-            <button type="button" class="chip-btn" data-filter="TE">TE</button>
-            <button type="button" class="chip-btn" data-filter="HI">HI</button>
-            <button type="button" class="chip-btn" data-filter="TE-EN">TE-EN</button>
-            <button type="button" class="chip-btn" data-filter="HOLD">HOLD</button>
-            <button type="button" class="chip-btn" data-filter="PASS">PASS</button>
-            <button type="button" class="chip-btn" data-filter="UNTESTED">UNTESTED</button>
-          </div>
-          <div class="bar-spacer"></div>
-          <span class="mono meta-muted" id="suite-counts"></span>
-        </div>
-
-        <div class="table-card">
-          <div class="table-scroll">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Lang</th>
-                  <th>Intent</th>
-                  <th>Utterance</th>
-                  <th>Expected tool</th>
-                  <th>Proof</th>
-                  <th>Verdict</th>
-                  <th class="col-num">Latency</th>
-                </tr>
-              </thead>
-              <tbody id="suite-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ================================================================
-         VIEW 3: CUSTOM TOOLS & 6-STEP VERIFIED REMEDIATION
-         ================================================================ -->
-    <section class="tab-panel" id="panel-custom" role="tabpanel" aria-labelledby="tab-custom">
-      <div class="page-wrap">
-        <div class="suite-header">
-          <div>
-            <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Never executes tools</div>
-            <h2 class="section-title">Custom Manifest Audit &amp; Verified Remediation</h2>
-            <p class="section-sub">Upload or edit any two manifests to run deterministic compatibility checks, Gemini semantic drift analysis, and before-and-after remediation retesting.</p>
-            <p class="provenance-note">No <code>x_effect_contract</code> required: runs deterministic schema diff + live Gemini 4 semantic-drift &amp; probe replay.</p>
-          </div>
-          <div class="suite-actions">
-            <button type="button" class="btn btn-outline btn-sm" id="load-example-btn">Load orders example</button>
-            <button type="button" class="btn btn-outline btn-sm" id="load-sms-example-btn">Load SMS example</button>
-            <button type="button" class="btn btn-outline btn-sm" id="bridge-to-compare-btn">Test custom prompt in Compare →</button>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="audit-live-checkbox" checked>
-              Live Gemini probes (up to 9 calls)
-            </label>
-            <button type="button" class="btn btn-primary" id="run-audit-btn">1–2. Detect &amp; Explain</button>
-          </div>
-        </div>
-
-        <!-- 6-Step Verified Remediation Progress Stepper -->
-        <ol class="remediation-stepper" id="remediation-stepper" aria-label="Verified remediation workflow">
-          <li class="step-item" data-step="1"><span class="step-num">1</span> Detect</li>
-          <li class="step-item" data-step="2"><span class="step-num">2</span> Explain</li>
-          <li class="step-item" data-step="3"><span class="step-num">3</span> Propose migration</li>
-          <li class="step-item" data-step="4"><span class="step-num">4</span> Review</li>
-          <li class="step-item" data-step="5"><span class="step-num">5</span> Retest</li>
-          <li class="step-item" data-step="6"><span class="step-num">6</span> Export</li>
-        </ol>
-
-        <!-- Step 1: Manifest Editors -->
-        <div class="two-col">
-          <div class="editor-card">
-            <div class="editor-head">
-              <label for="manifest-a-input" class="mono field-label">Baseline manifest (A)</label>
-              <input type="file" id="upload-a" accept=".json,application/json" class="file-input" aria-label="Upload baseline manifest JSON">
-            </div>
-            <textarea id="manifest-a-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
-          </div>
-
-          <div class="editor-card">
-            <div class="editor-head">
-              <label for="manifest-b-input" class="mono field-label">Candidate manifest (B)</label>
-              <input type="file" id="upload-b" accept=".json,application/json" class="file-input" aria-label="Upload candidate manifest JSON">
-            </div>
-            <textarea id="manifest-b-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
-          </div>
-        </div>
-
-        <!-- Steps 2–6 Output -->
-        <div id="custom-workflow-output" class="workflow-output hidden"></div>
-      </div>
-    </section>
+      </section>
     </main>
+
+    <footer class="app-footer">
+      <div class="page-wrap footer-inner">
+        <span>ToolClash · Deterministic evaluation over declared contracts · Never executes real tools</span>
+        <span class="mono meta-muted" id="footer-rev">local-dev</span>
+      </div>
+    </footer>
   </div>
+
+  <!-- Import Regression Trace / Custom Replay JSON Dialog -->
+  <dialog id="import-dialog" class="modal-dialog" aria-labelledby="import-dialog-title">
+    <form id="import-form">
+      <div class="card-head">
+        <h2 id="import-dialog-title">Import captured trace or custom case</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="import-close-btn">Close</button>
+      </div>
+      <p class="meta-muted">Paste a saved <code>toolclash.mapping-replay.v1</code> JSON, a <code>toolclash.regression.v1</code> export, or a custom replay object. Imported data is never given a live badge.</p>
+      <textarea id="import-json-input" class="json-editor modal-textarea" rows="13" spellcheck="false" maxlength="100000" aria-label="Trace JSON"></textarea>
+      <div id="import-error" class="inline-error hidden" role="alert"></div>
+      <div class="modal-foot">
+        <label class="btn btn-outline btn-sm file-label">
+          Load file
+          <input type="file" id="import-file-input" accept=".json,application/json" class="sr-file">
+        </label>
+        <div class="bar-spacer"></div>
+        <button type="submit" class="btn btn-primary btn-sm">Import into Playground →</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/static/app.js"></script>
 </body>

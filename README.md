@@ -2,9 +2,10 @@
 
 > **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a fee quote silently flipping into a cancellation or SMS send—by proving contract mismatches and replaying Gemini function calls without ever executing a real tool.**
 
-- **Live Cloud Run URL:** https://toolclash-qloa43tc7a-el.a.run.app
+- **Live Cloud Run URL (rollback `toolclash-00002-llz`, `main` at `ed939dc`):** https://toolclash-qloa43tc7a-el.a.run.app
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
+- **Workbench UI (`feat/replay-workbench-hardening`):** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`.
 
 **ToolClash** detects silent semantic drift, parameter polarity flips, schema breaks, and cross-version hazards across **MCP**, **OpenAI**, and **Gemini** function-calling manifests — **before** a rollout reaches production, and **without ever executing a real tool or external action**.
 
@@ -22,8 +23,8 @@ Unlike a chat prompt, ToolClash provides:
 1. **Formal Neuro-Symbolic Proofs** — validates Draft 2020-12 schemas (rejecting unsafe external/cyclic `$ref`s), proves `DISJOINT` vs `SHARED` effect sets over declared `x_effect_contract` mappings, and emits concrete witness payloads.
 2. **Real Gemini Function-Calling Replays** — calls the stateless Gemini Interactions API v1 (`POST /v1/interactions`, default model `gemini-helium`, `store=false`) across both catalogs **without ever leaking `x_effect_contract` or expected labels** to the model.
 3. **One Authoritative Decision Engine** — `evaluator.decide_run()` drives identical verdicts across API, UI, CLI, PR Markdown, and SARIF 2.1.0:
-   - `HOLD` (exit `2`) — confirmed schema/contract break, `FORBIDDEN_WRITE`, `WRONG_EFFECT`, `WRONG_TARGET`, `SCHEMA_REJECTED`, `ABSTAIN_VIOLATION`, `EXTRA_TOOL_CALLS`, or `DISJOINT` proof.
-   - `UNVERIFIED` (exit `1`) — zero completed checks, missing/invalid `x_effect_contract`, partial/untested scope, timeout, or malformed upstream response.
+   - `HOLD` (exit `2`) — confirmed schema/contract break, `FORBIDDEN_WRITE`, `WRONG_EFFECT`, `WRONG_TARGET`, `SCHEMA_REJECTED`, `ABSTAIN_VIOLATION`, `EXTRA_TOOL_CALLS`, `DISJOINT`, or `CONFLICT` proof.
+   - `UNVERIFIED` (exit `1`) — zero completed checks, missing `x_effect_contract`, untested changed tools, partial/untested scope, timeout, or malformed upstream response.
    - `PASS_TESTED` (exit `0`) — all required checks for the named scope completed with zero violations.
 4. **Failure-to-Regression Generator** — turn any failure into a downloadable, standalone executable Python `unittest` script + portable JSON evidence (`toolclash.regression.v1`) that **fails against the incompatible version** and **passes against a compatible version** via `TOOLCLASH_CANDIDATE_MANIFEST`.
 5. **6-Step Verified Remediation** — `Detect → Explain → Propose migration → Review → Retest → Export`, preserving original failure evidence and separating **Schema Validation**, **Contract Compatibility**, **Behavioral Testing**, and **Unverified Assumptions**.
@@ -95,9 +96,17 @@ Run the standalone SMS regression script directly:
 | `POST /api/explore` | **Bring Your Own Prompt** (EN/HI/TE/code-mixed) with independent expected intent/tool/target on built-in or arbitrary custom manifests |
 | `POST /api/suite` | Live Gemini 16-case multilingual suite (`32` calls, `Semaphore(4)`) |
 | `POST /api/audit-custom` | Custom manifest static diff + optional live 4-probe semantic drift audit (up to `9` calls) |
-| `POST /api/retest-remediation` | Before-and-after remediation retest returning separate `schema_validation`, `contract_compatibility`, `behavioral_verification`, and `unverified_assumptions` |
+| `POST /api/remediate-description` | Description-only remediation preserving exact `inputSchema`, evaluated against separate holdout probes |
+| `POST /api/retest-remediation` | Before-and-after remediation retest returning separate `schema_validation`, `contract_compatibility`, `behavioral_verification` (never `PASS` on 0 replays), and `unverified_assumptions` |
 | `POST /api/generate-regression` | Generates standalone compile-verified Python `unittest` script + portable JSON evidence (`0` Gemini calls) |
 | `POST /api/gate` | Authoritative release gate returning `decision`, `exit_code`, `gateway_policy`, `pr_markdown`, `sarif`, and full `ExportBundle` |
+
+## Verification Counts (`feat/replay-workbench-hardening`)
+
+- **Python unit & deep regression suite:** `55/55 PASS` (`tests/test_toolclash.py` 16, `tests/test_toolclash_review.py` 10, `tests/test_sms_check.py` 3, `tests/test_platform_extensions.py` 12, `tests/test_replay_bridge.py` 2, `tests/test_deep_regressions.py` 12)
+- **Standalone replay JS tests:** `11/11 PASS` (`node --test tests/replay.test.cjs`)
+- **Strict-CSP bundle check:** `bundle.py --check` OK (6 files synced byte-for-byte between `web/` and `static/`)
+- **CLI release gate:** `AC -> exit 0`, `AB -> exit 2`, Unicode-safe `--git-diff -z`
 
 ---
 

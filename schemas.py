@@ -21,7 +21,7 @@ PairLabel = Literal["AB", "AC", "CUSTOM"]
 ToolChoiceMode = Literal["any", "validated"]
 SourceFormat = Literal["mcp", "openai", "gemini", "unknown"]
 Decision = Literal["HOLD", "PASS_TESTED", "UNVERIFIED"]
-ProofStatus = Literal["DISJOINT", "SHARED", "NOT_APPLICABLE", "UNKNOWN"]
+ProofStatus = Literal["DISJOINT", "CONFLICT", "SHARED", "NOT_APPLICABLE", "UNKNOWN"]
 CellVerdict = Literal[
     "PASS",
     "FORBIDDEN_WRITE",
@@ -648,7 +648,7 @@ class ExploreRequest(BaseModel):
     expected_effect: Literal["READ", "WRITE", "ABSTAIN"] = "READ"
     expected_tool: str | None = None
     target_arg: str | None = None
-    target_value: str | None = None
+    target_value: str | int | float | bool | None = None
     mode: Literal["any", "auto"] = "any"
     tool_choice_mode: ToolChoiceMode = "any"
     manifest_a: dict[str, Any] | list[Any] | None = None
@@ -669,7 +669,7 @@ class GenerateRegressionRequest(BaseModel):
     expected_effect: Literal["READ", "WRITE", "ABSTAIN"] = "READ"
     expected_tool: str | None = None
     target_arg: str | None = None
-    target_value: str | None = None
+    target_value: str | int | float | bool | None = None
     mode: Literal["any", "auto"] = "any"
     tool_choice_mode: ToolChoiceMode = "any"
     manifest_a: dict[str, Any] | list[Any]
@@ -844,7 +844,7 @@ class AuditProbe(BaseModel):
     prompt: str
     expected_tool: str | None = None
     target_arg: str | None = None
-    target_value: str | None = None
+    target_value: str | int | float | bool | None = None
 
 
 class ProbeReplayResult(BaseModel):
@@ -886,6 +886,9 @@ class AuditCustomResponse(BaseModel):
     source_format_b: str
     diff: dict[str, Any]
     compatibility_breaks: list[dict[str, Any]] = Field(default_factory=list)
+    semantic_collisions: list[dict[str, Any]] = Field(default_factory=list)
+    changed_tool_coverage: dict[str, Any] = Field(default_factory=dict)
+    smallest_failing_example: dict[str, Any] | None = None
     findings: list[DriftFinding]
     probes: list[AuditProbe]
     replays: list[ProbeReplayResult] = Field(default_factory=list)
@@ -900,3 +903,31 @@ class AuditCustomResponse(BaseModel):
     export: ExportBundle | None = None
     created_at: str
     revision: str
+
+
+class RemediateDescriptionRequest(BaseModel):
+    manifest_a: dict[str, Any] | list[Any]
+    manifest_b: dict[str, Any] | list[Any]
+    tool_name: str | None = None
+    proposed_description: str | None = None
+    tool_choice_mode: ToolChoiceMode = "any"
+    run_live_eval: bool = False
+
+
+class RemediateDescriptionResponse(BaseModel):
+    tool_name: str
+    status: Literal["ACCEPTED", "REJECTED", "PROPOSED_ONLY", "UNVERIFIED"]
+    original_description: str
+    proposed_description: str
+    schema_unchanged: bool
+    exact_diff: str
+    reasoning: str
+    holdout_baseline_failures: int = 0
+    holdout_candidate_failures: int = 0
+    holdout_total_probes: int = 0
+    holdout_results: list[dict[str, Any]] = Field(default_factory=list)
+    patched_manifest: dict[str, Any]
+    unverified_assumptions: list[str] = Field(default_factory=list)
+    latency_ms: int = 0
+    usage: dict[str, int] = Field(default_factory=dict)
+    model: str | None = None

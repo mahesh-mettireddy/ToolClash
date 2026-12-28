@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ToolClash · Replay bench</title>
+<link rel="stylesheet" href="replay.css">
+</head><body data-hosted="yes">
+<header><nav class="wrap">
+<div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#244de2"/><path d="M9 18h3c7 0 6-9 12-9h3M12 18c7 0 6 9 12 9h3" fill="none" stroke="white" stroke-width="2.8"/><circle cx="9" cy="18" r="3" fill="white"/><circle cx="26" cy="9" r="3" fill="#bcffab"/><circle cx="26" cy="27" r="3" fill="white"/></svg>ToolClash</div>
+<span class="crumb">/</span><span class="crumb">Replay bench</span>
+<div class="space"></div><a id="full" href="/" hidden>Full workbench ↗</a>
+<button id="open" class="flat">Edit case JSON</button><button id="save" disabled>Export trace ↓</button>
+</nav></header>
+<main class="wrap">
+<section class="intro"><div><h1>What will this call do?</h1>
+<p>Replay one proposal against two versions of a tool. No tool runs.</p></div>
+<div class="choices"><label for="examples" class="muted">Example</label><select id="examples"><option value="0">Order cancellation</option><option value="1">Customer SMS</option><option value="2">Cloud deployment</option><option id="custom" value="custom" hidden>Custom case</option></select></div>
+</section>
+<div class="layout">
+<section class="box input">
+<div class="row"><h2>Incoming call</h2><span class="space"></span><span id="source" class="tag">Sample</span></div>
+<div id="liveZone" hidden>
+<label for="prompt">Request for Gemini</label>
+<textarea id="prompt" rows="2" maxlength="2000" spellcheck="false"></textarea>
+<button id="live">Capture with Gemini · 2 calls</button>
+<p id="liveNote">Requests new arguments using the prompt and two simplified tool definitions. Use synthetic inputs.</p>
+</div>
+<div id="whichWrap" hidden><label for="which">Captured proposal</label><select id="which"><option value="A">From current version</option><option value="B">From proposed version</option></select></div>
+<label for="payload">Arguments <span>Editable JSON</span></label>
+<div class="code"><div class="codeHead"><span>ƒ</span><b id="tool"></b></div>
+<textarea rows="5" id="payload" spellcheck="false" autocomplete="off" maxlength="18000"></textarea></div>
+<div class="fields"><div><label for="intent">Allowed effect</label><select id="intent"><option value="READ">Read only</option><option value="WRITE">Write</option></select></div>
+<div><label id="targetLabel" for="target">Expected target</label><input id="target" autocomplete="off" maxlength="128"></div></div>
+<button id="run" class="primary"><span aria-hidden="true">▶</span> Replay call</button>
+<p class="small" id="note">Local calculation · No model calls</p>
+<div id="error" role="alert" hidden></div>
+</section>
+<div class="right">
+<section class="box output">
+<div class="row top"><h2>One call across versions</h2><span class="space"></span><span class="tag" id="status">Ready</span></div>
+<div class="wiring"><code id="fork"></code>
+<svg preserveAspectRatio="none" viewBox="0 0 400 36" aria-hidden="true"><path d="M200 0V8Q200 17 190 17H110Q100 17 100 26V36M200 0V8Q200 17 210 17H290Q300 17 300 26V36"/></svg></div>
+<div class="versions"><article id="left"><div class="ver"><span>A</span> Current</div><h3>Awaiting replay</h3><p></p></article>
+<article id="right"><div class="ver"><span>B</span> Proposed</div><h3>Awaiting replay</h3><p></p></article></div>
+<div class="summary" id="summary" aria-live="polite">Check the proposed version against your allowed effect and target.</div>
+</section>
+<section class="box rules">
+<div class="row"><h2>Operation mapping</h2><span class="space"></span><button class="link" id="restore">Restore original</button></div>
+<p class="hint">Change a proposed operation to replay the same arguments instantly.</p>
+<div class="map labels"><div id="field"></div><div>Current</div><div>Proposed</div></div>
+<div id="rules"></div>
+<div id="coverage" class="foot">Select a value in the first column to try a different argument.</div>
+</section>
+</div></div>
+<section id="evidence" hidden><details><summary id="receipt"></summary><pre id="raw"></pre></details></section>
+<footer><span id="scope">Local replay · Declared mappings only</span><span>One call cannot certify a release.</span></footer>
+</main>
+<dialog id="edit"><form id="editor"><div class="row"><h2>Use your own case</h2><span class="space"></span><button type="button" id="close">Close</button></div>
+<p>Paste a case, a saved replay, or a ToolClash regression JSON with one captured call. Each key maps to an effect and an operation. Use string IDs and a string selector. Other arguments are preserved but unchecked.</p>
+<textarea rows="17" id="caseJson" aria-label="Case JSON" spellcheck="false" maxlength="100000"></textarea>
+<p id="editError" role="alert"></p><div class="row"><label class="file">Load file<input id="file" type="file" accept=".json,application/json"></label><span class="space"></span><button type="submit" class="primary">Use case →</button></div></form></dialog>
+<script src="replay.js"></script>
+</body></html>
