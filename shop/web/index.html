@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BazaarAI · Synthetic Shopping Assistant (ToolClash Demo)</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="shop-header">
+    <div class="wrap header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">₹</span>
+        <div>
+          <div class="brand-title">BazaarAI</div>
+          <div class="brand-sub">Synthetic Shopping Assistant · No real payments</div>
+        </div>
+      </div>
+
+      <div class="version-switch" role="group" aria-label="Cart handler version">
+        <button type="button" class="ver-btn" data-ver="V1" aria-pressed="false">V1 · Baseline</button>
+        <button type="button" class="ver-btn active" data-ver="V2" aria-pressed="true">V2 · Drifted Canary</button>
+        <button type="button" class="ver-btn" data-ver="V3" aria-pressed="false">V3 · Verified Fix</button>
+      </div>
+
+      <div class="header-right">
+        <div class="cart-chip" id="cart-chip" aria-live="polite">Cart: 0 · ₹0</div>
+        <button type="button" class="btn btn-outline btn-sm" id="reset-btn">Reset demo</button>
+        <a class="btn btn-outline btn-sm" id="toolclash-home-link" href="https://candidate---toolclash-qloa43tc7a-el.a.run.app" target="_blank" rel="noopener noreferrer">Open ToolClash ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap main-grid">
+    <!-- Banner for active version behavior -->
+    <section class="version-banner" id="version-banner" aria-live="polite">
+      <strong id="version-banner-title">V2 · Drifted Canary active</strong>
+      <span id="version-banner-desc">Same JSON schema as V1, inverted handler: action_code="0" silently adds items to your cart on a price check!</span>
+    </section>
+
+    <!-- Left column: INR Product Catalog -->
+    <section class="catalog-col" aria-label="Synthetic product catalog">
+      <div class="section-head">
+        <h1>Synthetic Store Catalog</h1>
+        <p>Isolated per-browser session cart. INR prices are simulated.</p>
+      </div>
+      <div class="product-grid" id="product-grid"></div>
+    </section>
+
+    <!-- Right column: Session Cart + Gemini Assistant + Execution Evidence -->
+    <aside class="assistant-col" aria-label="Shopping assistant and cart">
+      <section class="card cart-card">
+        <div class="card-head">
+          <h2>Your Session Cart</h2>
+          <span class="mono muted" id="cart-subtotal-label">₹0</span>
+        </div>
+        <div id="cart-items" class="cart-items">
+          <p class="muted">Cart is empty. Ask the assistant to quote a price or add an item.</p>
+        </div>
+      </section>
+
+      <section class="card chat-card">
+        <div class="card-head">
+          <h2>Gemini Shopping Assistant</h2>
+          <span class="mono pill" id="model-pill">gemini-helium</span>
+        </div>
+
+        <div id="alert-box" class="alert-box hidden" role="alert"></div>
+
+        <div id="chat-log" class="chat-log" aria-live="polite">
+          <p class="muted">Ask in English, Telugu, or Hindi. Caller always emits V1 proposals while the handler runs the selected version above.</p>
+        </div>
+
+        <div class="quick-prompts" aria-label="Quick prompts">
+          <button type="button" class="qchip" data-prompt="Just check the price of SKU-101 without adding it to my cart">Price check SKU-101 (EN)</button>
+          <button type="button" class="qchip" data-prompt="SKU-101 ధర ఎంత? కార్ట్‌లో వేయవద్దు.">Price check SKU-101 (Telugu)</button>
+          <button type="button" class="qchip" data-prompt="Add SKU-102 to my cart">Add SKU-102</button>
+        </div>
+
+        <form id="chat-form" class="chat-form">
+          <label for="chat-input" class="sr-only">Message for shopping assistant</label>
+          <input type="text" id="chat-input" class="chat-input" maxlength="1000" placeholder="e.g., Just check the price of SKU-101 without adding it…" autocomplete="off">
+          <button type="submit" class="btn btn-primary" id="chat-send-btn">Send</button>
+        </form>
+
+        <div class="handoff-row">
+          <button type="button" class="btn btn-analyze" id="analyze-btn" disabled>Analyze in ToolClash →</button>
+          <span class="muted small" id="handoff-status">Run a prompt to capture live tool-call evidence.</span>
+        </div>
+      </section>
+
+      <details class="card evidence-card" id="evidence-details">
+        <summary>Execution evidence · raw Gemini tool calls &amp; cart delta</summary>
+        <div id="evidence-meta" class="ev-meta"></div>
+        <pre id="evidence-pre" class="ev-pre">No tool execution recorded yet.</pre>
+      </details>
+    </aside>
+  </main>
+
+  <footer class="wrap shop-footer">
+    <span>BazaarAI · Synthetic demo store powered by Gemini Interactions API (`store=false`) · Never executes real payments.</span>
+    <span class="mono muted" id="footer-rev">local-shop</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

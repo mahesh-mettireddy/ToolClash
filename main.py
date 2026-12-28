@@ -38,6 +38,7 @@ from evaluator import (
     validate_arguments,
 )
 from gemini_client import DEFAULT_SYSTEM_INSTRUCTION, GeminiClient
+from trace_store import SharedTraceStore, is_valid_trace_id
 from schemas import (
     AuditCustomRequest,
     CaptureResult,
@@ -422,7 +423,11 @@ def _build_suite_response(
     )
 
 
-def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
+def create_app(
+    *,
+    gemini_client: GeminiClient | None = None,
+    trace_store: SharedTraceStore | None = None,
+) -> FastAPI:
     """App factory supporting Python-only dependency injection (never exposed via HTTP)."""
     app = FastAPI(
         title="ToolClash Enterprise Release Gate",
@@ -433,6 +438,8 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
     )
 
     app.state.gemini_client = gemini_client or GeminiClient()
+    app.state.trace_store = trace_store or SharedTraceStore()
+    app.state.shop_url = os.getenv("SHOP_URL", "").strip().rstrip("/")
     app.state.rate_limiter = SlidingWindowRateLimiter()
     app.state.daily_budget = DailyCallBudget(cap=int(os.getenv("DAILY_CALL_CAP", str(DAILY_CALL_CAP))))
     app.state.rate_limits = {
@@ -587,6 +594,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         breaks_ac = check_manifest_compatibility(CATALOG_SPECS["A"], CATALOG_SPECS["C"], artifact_uri="data/manifests/C.json")
         return {
             "revision": REVISION,
+            "shop_url": app.state.shop_url,
             "manifests": RAW_MANIFESTS,
             "requests": REQUESTS,
             "domains": DOMAIN_PRESETS,
@@ -655,6 +663,15 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
             total_scope_cases=len(REQUESTS),
             system_instruction=DEFAULT_SYSTEM_INSTRUCTION,
         )
+
+    @app.get("/api/traces/{trace_id}")
+    async def api_get_trace(trace_id: str) -> dict[str, Any]:
+        if not is_valid_trace_id(trace_id):
+            raise HTTPException(status_code=400, detail="Invalid opaque trace_id format.")
+        record = app.state.trace_store.get_trace(trace_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Trace not found or expired.")
+        return record.model_dump()
 
     @app.post("/api/compare", response_model=CompareResponse)
     async def api_compare(

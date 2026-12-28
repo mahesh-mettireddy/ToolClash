@@ -2050,6 +2050,10 @@
       const { ok, data } = await readJsonOrError(resp);
       if (ok && data) {
         state.bootstrap = data;
+        if (data.shop_url && $("shop-link")) {
+          $("shop-link").href = data.shop_url;
+          $("shop-link").classList.remove("hidden");
+        }
         $("manifest-a-input").value = pretty(data.manifests.A);
         $("manifest-b-input").value = pretty(data.manifests.B);
         renderSuite();
@@ -2058,7 +2062,83 @@
     } catch {
       setStatus("Could not load bootstrap data from backend.", true);
     }
+
+    // Load opaque short-lived handoff trace if linked via ?trace=<id>
+    const traceParam = new URLSearchParams(window.location.search).get("trace");
+    if (traceParam) {
+      await loadHandoffTrace(traceParam);
+    }
     refreshHealth();
+  }
+
+  async function loadHandoffTrace(traceId) {
+    setStatus(`Loading captured shopping trace (${traceId.slice(0, 8)}…)`);
+    try {
+      const resp = await fetch(`/api/traces/${encodeURIComponent(traceId)}`);
+      const { ok, data, errorText } = await readJsonOrError(resp);
+      if (!ok || !data) throw new Error(formatErrorDetail(data, errorText || `HTTP ${resp.status}`));
+
+      const ma = data.manifest_a;
+      const mb = data.manifest_b;
+      const capA = data.capture_a;
+      const toolA = ma && ma.tools && ma.tools[0];
+      const toolB = mb && mb.tools && mb.tools[0];
+      if (!toolA || !toolB || !toolA.x_effect_contract || !toolB.x_effect_contract) {
+        throw new Error("Trace manifests are missing declared x_effect_contract mappings.");
+      }
+
+      const ecA = toolA.x_effect_contract;
+      const ecB = toolB.x_effect_contract;
+      const toMap = (m) => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, [v.effect, v.operation]]));
+      const calls = capA && Array.isArray(capA.tool_calls) ? capA.tool_calls : [];
+      const firstArgs = calls[0] && isDict(calls[0].arguments) ? copy(calls[0].arguments) : {};
+
+      const unpacked = {
+        tool: toolA.name,
+        selector: ecA.discriminator,
+        targetKey: data.target_arg || "sku_id",
+        expectedTarget: data.target_value || firstArgs[data.target_arg || "sku_id"] || "",
+        intent: data.expected_effect || "READ",
+        prompt: data.prompt || "",
+        arguments: firstArgs,
+        current: toMap(ecA.mapping),
+        proposed: toMap(ecB.mapping),
+      };
+
+      const syntheticExplore = {
+        run_id: data.run_id,
+        source: data.capture_source || "live",
+        model: data.model,
+        latency_ms: data.latency_ms || 0,
+        usage: data.usage || {},
+        mixed_decision: data.unexpected_mutation ? "HOLD" : "PASS_TESTED",
+        proof: null,
+        captures: { A: capA, B: capA },
+      };
+
+      loadPlaygroundCase(unpacked, "live", `Shop handoff (${data.handler_version})`, false);
+      state.pgCapture = syntheticExplore;
+      state.pgOriginCase = copy(unpacked);
+      state.pgCaptureSide = "A";
+      $("example-opt-custom").hidden = false;
+      $("example-select").value = "custom";
+      state.exampleKey = "custom";
+      $("manifest-a-input").value = pretty(ma);
+      $("manifest-b-input").value = pretty(mb);
+      applyCapturedSide("A");
+      switchTab("playground");
+
+      const beforeSub = data.cart_before && data.cart_before.subtotal_formatted ? data.cart_before.subtotal_formatted : "₹0";
+      const afterSub = data.cart_after && data.cart_after.subtotal_formatted ? data.cart_after.subtotal_formatted : "₹0";
+      setStatus(
+        data.unexpected_mutation
+          ? `Loaded live ${data.source_app} trace ${data.run_id} (${data.caller_version} → ${data.handler_version}): unexpected cart jump ${beforeSub} → ${afterSub}!`
+          : `Loaded live ${data.source_app} trace ${data.run_id} (${data.caller_version} → ${data.handler_version}): cart stayed ${afterSub}.`,
+        !!data.unexpected_mutation,
+      );
+    } catch (err) {
+      setStatus(`Trace handoff failed: ${err.message}`, true);
+    }
   }
 
   if (typeof module !== "undefined" && module.exports) {
