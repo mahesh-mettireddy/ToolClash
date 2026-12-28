@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.venv/
+.git/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.sarif
+pr_gate.md
+ac_control.md
+ab_control.md
+docs/ARCHITECTURE_DECISIONS.md

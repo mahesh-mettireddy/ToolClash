@@ -3,320 +3,430 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ToolClash · Enterprise MCP Tool-Contract Release Gate</title>
+  <title>ToolClash · AI Tool-Contract Release Gate</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="app-shell">
-    <!-- Single Clean Monochrome Top Header (NO 01-06 switcher bar) -->
+    <!-- Compact Accessible Single Header -->
     <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand-title">ToolClash</span>
-        <span class="brand-slash" aria-hidden="true">/</span>
+      <div class="topbar-brand-row">
+        <a href="/" class="brand-link" aria-label="ToolClash home">
+          <span class="brand-mark" aria-hidden="true">TC</span>
+          <span class="brand-title">ToolClash</span>
+        </a>
         <nav class="header-tabs" role="tablist" aria-label="Workspace views">
-          <button type="button" role="tab" class="htab-btn active" id="tab-workbench" data-tab="workbench" aria-selected="true">Workbench</button>
-          <button type="button" role="tab" class="htab-btn" id="tab-ledger" data-tab="ledger" aria-selected="false">16-Case Audit Ledger</button>
-          <button type="button" role="tab" class="htab-btn" id="tab-auditor" data-tab="auditor" aria-selected="false">Custom Manifest</button>
+          <button type="button" role="tab" class="htab-btn active" id="tab-compare" data-tab="compare" aria-selected="true" aria-controls="panel-compare" tabindex="0">Compare</button>
+          <button type="button" role="tab" class="htab-btn" id="tab-suite" data-tab="suite" aria-selected="false" aria-controls="panel-suite" tabindex="-1">Test suite</button>
+          <button type="button" role="tab" class="htab-btn" id="tab-custom" data-tab="custom" aria-selected="false" aria-controls="panel-custom" tabindex="-1">Custom tools</button>
         </nav>
       </div>
 
       <div class="topbar-right">
         <div class="health-pill" id="health-pill" title="Backend /healthz status">
-          <span class="status-dot" id="health-dot"></span>
+          <span class="status-dot" id="health-dot" aria-hidden="true"></span>
           <span id="health-text">Checking…</span>
         </div>
-        <button type="button" class="btn btn-outline" id="byok-btn" title="Optional in-memory BYOK key (never persisted)">BYOK Key</button>
-        <button type="button" class="btn btn-outline" id="copy-link-btn" title="Copy deep-link URL with current Pair, Case, Pin, and mode">Copy Link</button>
-        <a class="btn btn-outline" href="/docs" target="_blank" rel="noopener noreferrer">CI/CD API ↗</a>
+        <button type="button" class="btn btn-outline btn-sm" id="settings-btn" aria-expanded="false" aria-controls="settings-drawer">Settings &amp; Key</button>
+        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn" title="Copy deep link (restores selection only)">Copy link</button>
       </div>
     </header>
 
-    <!-- Optional In-Memory BYOK Drawer -->
-    <section class="byok-drawer hidden" id="byok-drawer" aria-label="BYOK Gemini API Key">
-      <div class="byok-inner">
-        <label for="byok-input" class="meta-label">X-Gemini-Api-Key (memory only, never saved or logged)</label>
-        <input type="password" id="byok-input" class="text-input" placeholder="Paste Gemini API key for live requests…" autocomplete="off">
-        <button type="button" class="btn btn-solid" id="byok-save-btn">Apply</button>
-        <button type="button" class="btn btn-outline" id="byok-clear-btn">Clear</button>
-        <span class="meta-muted" id="byok-status"></span>
+    <!-- Progressive Disclosure Settings & BYOK Key Drawer -->
+    <section class="settings-drawer hidden" id="settings-drawer" aria-label="Model routing and BYOK API key settings">
+      <div class="settings-inner">
+        <div class="setting-field">
+          <span class="field-label">Routing mode</span>
+          <div class="seg-group" id="tool-choice-toggle" role="group" aria-label="Tool choice mode">
+            <button type="button" class="seg-btn active" data-tc="any">any</button>
+            <button type="button" class="seg-btn" data-tc="validated">validated</button>
+          </div>
+          <span class="field-hint">Strict <code>validated</code> checks syntax only; semantic flips still pass schema.</span>
+        </div>
+
+        <div class="setting-field setting-grow">
+          <label for="byok-input" class="field-label">BYOK Gemini API key (memory only, never persisted)</label>
+          <div class="inline-form">
+            <input type="password" id="byok-input" class="text-input" placeholder="Optional X-Gemini-Api-Key…" autocomplete="off">
+            <button type="button" class="btn btn-outline btn-sm" id="byok-save-btn">Apply</button>
+            <button type="button" class="btn btn-outline btn-sm" id="byok-clear-btn">Clear</button>
+          </div>
+          <span class="field-hint" id="byok-status">Uses server env key when available.</span>
+        </div>
+
+        <a class="btn btn-outline btn-sm" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a>
       </div>
     </section>
 
-    <!-- Live Status / Alert Banner -->
-    <div class="status-banner hidden" id="global-banner" role="alert"></div>
+    <!-- Accessible Status Banner (live announcements throttled; ticking elapsed timer is aria-hidden) -->
+    <div class="status-banner hidden" id="global-banner">
+      <span id="banner-msg" role="status" aria-live="polite"></span>
+      <span id="banner-elapsed" class="mono meta-muted" aria-hidden="true"></span>
+    </div>
 
-    <!-- TAB 1: Workbench (matches r2-v3-workbench.png aesthetic) -->
-    <section class="tab-panel active" id="panel-workbench" role="tabpanel" aria-labelledby="tab-workbench">
-      <div class="workbench-shell">
-        <!-- Left Rail: Version Pair + 16 Cases -->
-        <aside class="wb-rail" aria-label="Version pair and 16 evaluation cases">
-          <div class="rail-section">
-            <div class="rail-label">Version Pair</div>
-            <div class="seg-group full-seg" id="pair-toggle">
-              <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
-              <button type="button" class="seg-btn" data-pair="AC">A → C</button>
-              <button type="button" class="seg-btn" id="pair-custom-btn" data-pair="CUSTOM">Custom</button>
-            </div>
-          </div>
-
-          <div class="rail-section rail-section-grow">
-            <div class="rail-label-row">
-              <span class="rail-label">16 Eval Cases</span>
-              <span class="rail-legend">EN · TE · HI</span>
-            </div>
-            <ul class="case-list" id="case-list"></ul>
-          </div>
-        </aside>
-
-        <!-- Main Workbench Canvas -->
-        <main class="wb-main">
-          <!-- Workbench Header Strip -->
-          <div class="wb-header">
-            <div class="wb-header-copy">
-              <div class="wb-headline">
-                <strong class="mono wb-tool-name" id="wb-tool-name">manage_order</strong>
-                <span class="brand-slash">/</span>
-                <span class="inline-verdict verdict-hold" id="wb-summary-verdict">—</span>
-                <span class="wb-sep">·</span>
-                <span class="inline-proof" id="wb-summary-proof">Proof: —</span>
-                <span class="wb-sep">·</span>
-                <span class="meta-muted" id="wb-source-label">Authored Fixture</span>
-              </div>
-              <p class="wb-prompt-line" id="wb-prompt-line">Loading prompt…</p>
-            </div>
-
-            <div class="wb-header-controls">
-              <div class="seg-group" id="source-toggle" title="Authored fixtures show 0 ms / 0 tokens. Live calls Gemini 4 Interactions API.">
-                <button type="button" class="seg-btn active" data-source="fixture">Fixture</button>
-                <button type="button" class="seg-btn" data-source="live">Live</button>
-              </div>
-              <button type="button" class="pin-pill" id="pin-toggle" aria-pressed="false" title="Independent of tool_choice: isolates cross-catalog routes (A→B, B→A)">
-                <span class="pin-dot" id="pin-dot"></span>
-                <span id="pin-label">Pin Versions: OFF</span>
-              </button>
-              <div class="seg-group" id="tool-choice-toggle" title="Independent of Pin Versions: strict validated mode still catches FORBIDDEN_WRITE on semantic inversion">
-                <button type="button" class="seg-btn active" data-tc="any">mode: any</button>
-                <button type="button" class="seg-btn" data-tc="validated">mode: validated</button>
-              </div>
-              <button type="button" class="btn btn-solid" id="run-compare-btn">▷ Run</button>
-            </div>
-          </div>
-
-          <!-- 2x2 Mixed-Version Rollout Matrix -->
-          <div class="matrix-grid" id="wb-matrix-grid"></div>
-
-          <!-- Selected Cell Detail Inspector -->
-          <div class="cell-inspector" id="wb-cell-inspector"></div>
-
-          <!-- Lower Tabbed Section: Semantic Diff / Patch | Formal Proof | Tool Metadata -->
-          <div class="lower-section">
-            <div class="underline-tabs" role="tablist">
-              <button type="button" class="utab-btn active" data-wbtab="diff">Semantic Diff / Patch</button>
-              <button type="button" class="utab-btn" data-wbtab="proof">Formal Proof</button>
-              <button type="button" class="utab-btn" data-wbtab="meta">Provenance &amp; Telemetry</button>
-              <div class="tab-spacer"></div>
-              <span class="meta-muted" id="wb-lower-hint">—</span>
-            </div>
-
-            <!-- Sub-panel: Semantic Diff / Patch -->
-            <div class="subpanel active" id="wbtab-diff">
-              <div class="diff-card">
-                <div class="diff-card-header">
-                  <div class="diff-title-row">
-                    <strong class="mono" id="diff-file-title">data/manifests/manage_order.json</strong>
-                    <span class="wb-sep">·</span>
-                    <span class="inline-verdict" id="diff-card-status">—</span>
-                  </div>
-                  <div class="diff-actions">
-                    <div class="seg-group" id="diff-view-toggle">
-                      <button type="button" class="seg-btn active" data-dview="split">Split</button>
-                      <button type="button" class="seg-btn" data-dview="unified">Unified</button>
-                    </div>
-                    <button type="button" class="btn btn-outline" id="preview-patch-btn">Preview Safe Patch</button>
-                  </div>
-                </div>
-                <div id="wb-diff-viewer"></div>
-              </div>
-            </div>
-
-            <!-- Sub-panel: Formal Proof -->
-            <div class="subpanel" id="wbtab-proof">
-              <div class="diff-card proof-card-inner" id="wb-proof-body"></div>
-            </div>
-
-            <!-- Sub-panel: Provenance & Telemetry -->
-            <div class="subpanel" id="wbtab-meta">
-              <div class="diff-card proof-card-inner" id="wb-meta-body"></div>
-            </div>
-          </div>
-        </main>
-      </div>
-    </section>
-
-    <!-- TAB 2: 16-Case Audit Ledger (matches r2-v6-ledger.png aesthetic) -->
-    <section class="tab-panel" id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger">
-      <div class="ledger-page">
-        <div class="dossier-header">
-          <div class="dossier-copy">
-            <div class="dossier-eyebrow" id="ledger-eyebrow">Release Audit Dossier · manage_order · Authored Fixture</div>
-            <h2 class="dossier-title">Multilingual Rollout Evidence &amp; Sign-Off Ledger</h2>
-            <p class="dossier-subtitle">Structured compliance record evaluating 16 English, Telugu, Hindi, and code-mixed prompts across mixed caller/server manifest versions.</p>
-          </div>
-          <div class="dossier-actions">
-            <div class="seg-group" id="ledger-pair-toggle">
-              <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
-              <button type="button" class="seg-btn" data-pair="AC">A → C</button>
-              <button type="button" class="seg-btn" data-pair="CUSTOM">Custom Manifest</button>
-            </div>
-            <button type="button" class="btn btn-solid" id="run-suite-btn">▷ Verify Suite</button>
+    <main class="workspace-main">
+    <!-- ================================================================
+         VIEW 1: COMPARE (Single-Proposal Split + Pinning Motion + BYO Prompt)
+         ================================================================ -->
+    <section class="tab-panel active" id="panel-compare" role="tabpanel" aria-labelledby="tab-compare">
+      <div class="page-wrap compare-wrap">
+        <!-- Domain Selector Bar -->
+        <div class="domain-bar" aria-label="Verification domain preset">
+          <span class="domain-bar-label">Domain</span>
+          <div class="domain-pills" id="domain-pills" role="group" aria-label="Choose domain"></div>
+          <div class="bar-spacer"></div>
+          <div class="source-indicator" id="compare-source-pill">
+            <span class="source-badge" id="compare-source-badge">Example</span>
+            <span class="mono meta-muted" id="compare-scope-text">16-case suite · P01</span>
           </div>
         </div>
 
-        <!-- Release Gate Decision Banner -->
-        <div class="gate-banner" id="ledger-gate-banner">
-          <div class="gate-banner-left">
-            <div class="meta-label">Release Gate Decision</div>
-            <div class="gate-big-verdict" id="ledger-big-verdict">HOLD</div>
-            <p class="gate-reason" id="ledger-gate-reason">—</p>
-          </div>
-          <div class="gate-banner-right">
-            <div class="gate-right-top">
-              <span class="meta-muted" id="ledger-mini-label">Active Route Matrix · Case P01</span>
-              <div class="gate-right-controls">
-                <button type="button" class="pin-pill" id="ledger-pin-toggle" aria-pressed="false">
-                  <span class="pin-dot" id="ledger-pin-dot"></span>
-                  <span id="ledger-pin-label">Pin Versions: OFF</span>
-                </button>
-                <div class="seg-group" id="ledger-tc-toggle">
-                  <button type="button" class="seg-btn active" data-tc="any">mode: any</button>
-                  <button type="button" class="seg-btn" data-tc="validated">mode: validated</button>
+        <!-- Primary Action + Editable Prompt & Independent Expectations -->
+        <section class="hero-card" aria-label="Customer request and verification controls">
+          <div class="hero-top">
+            <div class="hero-prompt-col">
+              <div class="prompt-label-row">
+                <label for="byo-prompt-input" class="field-label">Customer request (EN / HI / TE / code-mixed)</label>
+                <div class="sample-chips" id="sample-chips" aria-label="Sample prompts"></div>
+              </div>
+              <textarea id="byo-prompt-input" class="prompt-textarea" rows="2" placeholder="Enter any natural-language request in English, Hindi, Telugu, or code-mixed text…"></textarea>
+            </div>
+
+            <div class="hero-actions-col">
+              <div class="pair-row">
+                <span class="field-label">Server comparison</span>
+                <div class="seg-group" id="pair-toggle" role="group" aria-label="Version pair">
+                  <button type="button" class="seg-btn active" data-pair="AB">A → B (Drift)</button>
+                  <button type="button" class="seg-btn" data-pair="AC">A → C (Control)</button>
                 </div>
               </div>
-            </div>
-            <div class="mini-matrix" id="ledger-mini-matrix"></div>
-          </div>
-        </div>
-
-        <!-- 2-Column Ledger Table + Evidence Sidebar -->
-        <div class="ledger-grid">
-          <div class="ledger-table-col">
-            <div class="ledger-toolbar">
-              <input type="search" id="ledger-search" class="search-input" placeholder="Filter P01–P16, tool, language…">
-              <div class="chip-group" id="ledger-filters">
-                <button type="button" class="chip-btn active" data-filter="all">ALL</button>
-                <button type="button" class="chip-btn" data-filter="EN">EN</button>
-                <button type="button" class="chip-btn" data-filter="TE">TE</button>
-                <button type="button" class="chip-btn" data-filter="HI">HI</button>
-                <button type="button" class="chip-btn" data-filter="TE-EN">TE-EN</button>
-                <button type="button" class="chip-btn" data-filter="HOLD">HOLD</button>
-                <button type="button" class="chip-btn" data-filter="PASS">PASS</button>
+              <div class="cta-row">
+                <button type="button" class="btn btn-primary" id="run-compare-btn">Run with Gemini (2 calls)</button>
+                <button type="button" class="btn btn-outline" id="replay-example-btn">Replay example</button>
               </div>
-              <div class="tab-spacer"></div>
-              <span class="ledger-counts mono" id="ledger-counts"></span>
-              <button type="button" class="btn btn-solid btn-sm" id="run-suite-inline-btn">▷ Run All 16</button>
+              <div class="cta-note" id="cta-note">Never executes real tools. Expected labels stay hidden from Gemini.</div>
+            </div>
+          </div>
+
+          <!-- Independent Expectations (progressive compact strip) -->
+          <div class="expectations-strip">
+            <span class="exp-heading">Independent expectation</span>
+            <label class="exp-field">
+              <span>Intent</span>
+              <select id="exp-intent" class="select-input">
+                <option value="READ">READ</option>
+                <option value="WRITE">WRITE</option>
+                <option value="ABSTAIN">ABSTAIN</option>
+              </select>
+            </label>
+            <label class="exp-field">
+              <span>Tool</span>
+              <select id="exp-tool" class="select-input"></select>
+            </label>
+            <label class="exp-field">
+              <span>Target arg</span>
+              <input type="text" id="exp-target-arg" class="compact-input mono" placeholder="order_id">
+            </label>
+            <label class="exp-field">
+              <span>Target ID</span>
+              <input type="text" id="exp-target-val" class="compact-input mono" placeholder="HYD-047">
+            </label>
+            <span class="exp-lock-note" id="exp-custom-badge">Built-in case</span>
+          </div>
+        </section>
+
+        <!-- Consequence Headline & Decision Summary -->
+        <section class="consequence-band" id="consequence-band" aria-live="polite">
+          <div class="consequence-left">
+            <div class="verdict-row">
+              <span class="status-pill status-neutral" id="consequence-pill">READY</span>
+              <span class="meta-muted" id="consequence-meta">Select Run with Gemini or Replay example</span>
+            </div>
+            <h1 class="consequence-headline" id="consequence-headline">Loading comparison…</h1>
+            <p class="consequence-sub" id="consequence-sub"></p>
+          </div>
+          <div class="consequence-actions">
+            <button type="button" class="pin-btn" id="pin-toggle" aria-pressed="false">
+              <span class="pin-indicator" aria-hidden="true"></span>
+              <span id="pin-label">Simulate version pinning</span>
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" id="compare-ac-btn" title="Switch to the separate compatible control pair A→C">Compare compatible version (A → C)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="save-regression-btn" disabled>Save as regression test</button>
+          </div>
+        </section>
+
+        <!-- Signature Visualization: Single Proposal -> Two Server Destinations (Inline SVG + Reversible 180ms Pinning) -->
+        <section class="split-card" id="split-card" aria-label="Single proposal dual-destination comparison">
+          <div class="split-card-head">
+            <div class="caller-switch-group">
+              <span class="field-label">Inspect proposal from</span>
+              <div class="seg-group" id="caller-toggle" role="group" aria-label="Select caller version proposal">
+                <button type="button" class="seg-btn active" data-caller="src">Caller A proposal</button>
+                <button type="button" class="seg-btn" data-caller="dst">Caller B proposal</button>
+              </div>
+            </div>
+            <div class="meta-muted mono" id="split-telemetry">0 ms · 0 tokens</div>
+          </div>
+
+          <div class="split-stage" id="split-stage">
+            <!-- Left: Single Captured Proposal -->
+            <div class="proposal-node" id="proposal-node">
+              <div class="node-eyebrow" id="proposal-eyebrow">Proposed tool call</div>
+              <div class="proposal-tool mono" id="proposal-tool-name">—</div>
+              <div class="proposal-args" id="proposal-args"></div>
+              <div class="proposal-meta" id="proposal-meta"></div>
             </div>
 
-            <div class="table-card">
-              <table class="ledger-table">
+            <!-- Center: Inline SVG Path Trace + Reversible Pinning Barrier (desktop) -->
+            <div class="split-svg-wrap" aria-hidden="true">
+              <svg id="split-svg" class="split-svg" viewBox="0 0 160 180" preserveAspectRatio="xMidYMid meet">
+                <path id="svg-path-top" class="flow-path path-top" d="M 0 90 C 56 90, 74 42, 160 42"></path>
+                <path id="svg-path-bot" class="flow-path path-bot" d="M 0 90 C 56 90, 74 138, 160 138"></path>
+                <g id="svg-pin-barrier" class="pin-barrier">
+                  <line x1="84" y1="100" x2="84" y2="170" class="barrier-line"></line>
+                  <rect x="38" y="124" width="92" height="24" rx="12" class="barrier-pill"></rect>
+                  <text x="84" y="140" text-anchor="middle" class="barrier-text">PIN GUARD</text>
+                </g>
+              </svg>
+            </div>
+            <!-- Compact Horizontal Connector for Mobile (<960px, never rotated sideways) -->
+            <div class="mobile-flow-connector" id="mobile-flow-connector" aria-hidden="true">
+              <span class="mobile-connector-badge" id="mobile-connector-badge">↓ Routed to both destination servers</span>
+            </div>
+
+            <!-- Right: Two Server Destinations -->
+            <div class="destinations-col">
+              <div class="dest-card" id="dest-matched">
+                <div class="dest-top">
+                  <span class="dest-label" id="dest-matched-label">Old server (A)</span>
+                  <span class="status-pill status-neutral" id="dest-matched-pill">—</span>
+                </div>
+                <div class="dest-effect" id="dest-matched-effect">—</div>
+                <div class="dest-schema" id="dest-matched-schema">—</div>
+              </div>
+
+              <div class="dest-card" id="dest-mixed">
+                <div class="dest-top">
+                  <span class="dest-label" id="dest-mixed-label">New server (B)</span>
+                  <span class="status-pill status-neutral" id="dest-mixed-pill">—</span>
+                </div>
+                <div class="dest-effect" id="dest-mixed-effect">—</div>
+                <div class="dest-schema" id="dest-mixed-schema">—</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Regression Download Status / Preview Strip -->
+          <div class="regression-strip hidden" id="regression-strip">
+            <div class="regression-info">
+              <strong id="reg-strip-title">Regression test generated</strong>
+              <span class="meta-muted" id="reg-strip-sub">Standalone Python unittest (requires only stdlib + jsonschema; supports TOOLCLASH_CANDIDATE_MANIFEST override) + JSON evidence.</span>
+            </div>
+            <div class="regression-btns">
+              <button type="button" class="btn btn-outline btn-sm" id="download-reg-py-btn">Download .py test</button>
+              <button type="button" class="btn btn-outline btn-sm" id="download-reg-json-btn">Download .json evidence</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Progressive Disclosure Lower Tabs -->
+        <section class="lower-card">
+          <div class="underline-tabs-bar">
+            <div class="underline-tabs" role="tablist" aria-label="Detailed evidence tabs">
+              <button type="button" role="tab" class="utab-btn active" id="utab-matrix" data-subtab="matrix" aria-selected="true" aria-controls="subpanel-matrix" tabindex="0">2×2 Rollout matrix</button>
+              <button type="button" role="tab" class="utab-btn" id="utab-diff" data-subtab="diff" aria-selected="false" aria-controls="subpanel-diff" tabindex="-1">Contract mapping &amp; diff</button>
+              <button type="button" role="tab" class="utab-btn" id="utab-proof" data-subtab="proof" aria-selected="false" aria-controls="subpanel-proof" tabindex="-1">Proof, witness &amp; export</button>
+            </div>
+            <span class="meta-muted" id="lower-provenance-hint"></span>
+          </div>
+
+          <!-- Subtab: 2x2 Matrix (Caller rows x Server columns) -->
+          <div class="subpanel active" id="subpanel-matrix" role="tabpanel" aria-labelledby="utab-matrix">
+            <div class="table-scroll">
+              <table class="matrix-table" id="matrix-table">
                 <thead>
                   <tr>
-                    <th>ID</th>
-                    <th>Lang</th>
-                    <th>Category</th>
-                    <th>Utterance</th>
-                    <th>Target Tool</th>
-                    <th>Verdict</th>
-                    <th class="col-num">Latency</th>
+                    <th>Caller \ Server</th>
+                    <th id="mtx-col-x">Server A</th>
+                    <th id="mtx-col-y">Server B</th>
                   </tr>
                 </thead>
-                <tbody id="ledger-tbody"></tbody>
+                <tbody id="mtx-tbody"></tbody>
               </table>
             </div>
           </div>
 
-          <!-- Evidence Inspector Card -->
-          <aside class="evidence-card" id="ledger-evidence-card">
-            <div class="ev-top">
-              <strong id="ev-title">Evidence · P01</strong>
-              <span class="meta-muted" id="ev-meta">EN · Quote</span>
-            </div>
-            <p class="ev-prompt" id="ev-prompt">—</p>
-            <p class="meta-muted" id="ev-subnote"></p>
-
-            <div class="ev-divider"></div>
-            <div class="ev-section-title">Formal Verification Record</div>
-            <div class="ev-kv" id="ev-kv"></div>
-
-            <div class="ev-divider"></div>
-            <div class="ev-section-title">Auditor Note</div>
-            <p class="meta-muted" id="ev-note"></p>
-
-            <button type="button" class="btn btn-outline full-btn" id="run-gate-btn">Export CI/CD Gate Policy</button>
-          </aside>
-        </div>
-
-        <!-- Expandable CI/CD Gate Policy Drawer -->
-        <div class="diff-card gate-export-card" id="gate-card">
-          <div class="diff-card-header">
-            <div class="diff-title-row">
-              <strong>CI/CD Gate Policy &amp; Artifacts</strong>
-              <span class="wb-sep">·</span>
-              <span class="inline-verdict" id="gate-decision-badge">—</span>
-              <span class="mono meta-muted" id="gate-exit-badge">exit —</span>
-            </div>
-            <div class="diff-actions">
-              <div class="seg-group" id="gate-view-toggle">
-                <button type="button" class="seg-btn active" data-gview="markdown">PR Markdown</button>
-                <button type="button" class="seg-btn" data-gview="sarif">SARIF 2.1.0</button>
-                <button type="button" class="seg-btn" data-gview="policy">gateway_policy</button>
+          <!-- Subtab: Contract Mapping & Diff (Changed mapping BEFORE unchanged JSON) -->
+          <div class="subpanel" id="subpanel-diff" role="tabpanel" aria-labelledby="utab-diff">
+            <div class="diff-head-row">
+              <strong class="mono" id="diff-tool-heading">—</strong>
+              <div class="diff-controls">
+                <span class="status-pill status-neutral" id="diff-schema-pill">—</span>
+                <button type="button" class="btn btn-outline btn-sm" id="toggle-migration-btn">View backend migration candidate</button>
               </div>
-              <button type="button" class="btn btn-outline" id="copy-gate-btn">Copy</button>
+            </div>
+            <div id="contract-mapping-comparison" class="mapping-grid"></div>
+            <div id="diff-json-wrap"></div>
+          </div>
+
+          <!-- Subtab: Formal Proof, Witness & Server-Backed Export -->
+          <div class="subpanel" id="subpanel-proof" role="tabpanel" aria-labelledby="utab-proof">
+            <div class="proof-layout">
+              <div class="proof-details" id="proof-details"></div>
+              <div class="export-box">
+                <div class="field-label">Export this exact report (0 network calls)</div>
+                <p class="meta-muted" id="compare-export-meta">Generated from the authoritative backend ExportBundle.</p>
+                <div class="export-btn-row">
+                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-json-btn">Download JSON</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-md-btn">Download PR Markdown</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="cmp-dl-sarif-btn">Download SARIF</button>
+                </div>
+              </div>
             </div>
           </div>
-          <pre class="code-box" id="gate-output">Click "Export CI/CD Gate Policy" or switch pair to inspect artifacts.</pre>
+        </section>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         VIEW 2: TEST SUITE (16-Case Multilingual Audit Ledger)
+         ================================================================ -->
+    <section class="tab-panel" id="panel-suite" role="tabpanel" aria-labelledby="tab-suite">
+      <div class="page-wrap">
+        <div class="suite-header">
+          <div>
+            <div class="eyebrow" id="suite-eyebrow">16-Case Multilingual Release Suite · E-commerce (manage_order)</div>
+            <h2 class="section-title">Multilingual Rollout Audit Ledger</h2>
+            <p class="section-sub">Evaluates English, Telugu, Hindi, and code-mixed utterances across matched and mixed-version routes.</p>
+          </div>
+          <div class="suite-actions">
+            <div class="seg-group" id="suite-source-toggle" role="group" aria-label="Evidence source">
+              <button type="button" class="seg-btn active" data-source="fixture">Example fixtures</button>
+              <button type="button" class="seg-btn" data-source="live">Live Gemini</button>
+            </div>
+            <div class="seg-group" id="suite-pair-toggle" role="group" aria-label="Suite version pair">
+              <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
+              <button type="button" class="seg-btn" data-pair="AC">A → C</button>
+            </div>
+            <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 (32 calls)</button>
+          </div>
+        </div>
+
+        <!-- Authoritative Suite Status Banner -->
+        <div class="suite-banner" id="suite-banner" aria-live="polite">
+          <div class="suite-banner-left">
+            <span class="status-pill status-neutral" id="suite-decision-pill">UNVERIFIED</span>
+            <strong class="suite-coverage" id="suite-coverage-text">0 of 16 live cases · Ready to run</strong>
+            <p class="suite-reason" id="suite-reason-text"></p>
+          </div>
+          <div class="suite-banner-right">
+            <button type="button" class="pin-btn" id="suite-pin-toggle" aria-pressed="false">
+              <span class="pin-indicator" aria-hidden="true"></span>
+              <span id="suite-pin-label">Simulate version pinning</span>
+            </button>
+            <div class="export-btn-row">
+              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-json-btn">JSON</button>
+              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-md-btn">PR Markdown</button>
+              <button type="button" class="btn btn-outline btn-sm" id="suite-dl-sarif-btn">SARIF</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="suite-toolbar">
+          <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases by ID, language, or tool" placeholder="Filter P01–P16, language, tool…">
+          <div class="chip-group" id="suite-filters">
+            <button type="button" class="chip-btn active" data-filter="ALL">ALL</button>
+            <button type="button" class="chip-btn" data-filter="EN">EN</button>
+            <button type="button" class="chip-btn" data-filter="TE">TE</button>
+            <button type="button" class="chip-btn" data-filter="HI">HI</button>
+            <button type="button" class="chip-btn" data-filter="TE-EN">TE-EN</button>
+            <button type="button" class="chip-btn" data-filter="HOLD">HOLD</button>
+            <button type="button" class="chip-btn" data-filter="PASS">PASS</button>
+            <button type="button" class="chip-btn" data-filter="UNTESTED">UNTESTED</button>
+          </div>
+          <div class="bar-spacer"></div>
+          <span class="mono meta-muted" id="suite-counts"></span>
+        </div>
+
+        <div class="table-card">
+          <div class="table-scroll">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Lang</th>
+                  <th>Intent</th>
+                  <th>Utterance</th>
+                  <th>Expected tool</th>
+                  <th>Proof</th>
+                  <th>Verdict</th>
+                  <th class="col-num">Latency</th>
+                </tr>
+              </thead>
+              <tbody id="suite-tbody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: Custom Manifest Drift Auditor -->
-    <section class="tab-panel" id="panel-auditor" role="tabpanel" aria-labelledby="tab-auditor">
-      <div class="ledger-page">
-        <div class="dossier-header">
-          <div class="dossier-copy">
-            <div class="dossier-eyebrow">Custom Upload · MCP · OpenAI · Gemini Function Declarations</div>
-            <h2 class="dossier-title">Custom Manifest Drift Auditor</h2>
-            <p class="dossier-subtitle">Deterministic schema diff, Gemini 4 semantic-drift scan, 4 live adversarial probe replays, and Draft 2020-12 validated Expand-and-Contract patch. Always labeled <code>semantic_drift_and_live_replay</code>.</p>
+    <!-- ================================================================
+         VIEW 3: CUSTOM TOOLS & 6-STEP VERIFIED REMEDIATION
+         ================================================================ -->
+    <section class="tab-panel" id="panel-custom" role="tabpanel" aria-labelledby="tab-custom">
+      <div class="page-wrap">
+        <div class="suite-header">
+          <div>
+            <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Never executes tools</div>
+            <h2 class="section-title">Custom Manifest Audit &amp; Verified Remediation</h2>
+            <p class="section-sub">Upload or edit any two manifests to run deterministic compatibility checks, Gemini semantic drift analysis, and before-and-after remediation retesting.</p>
           </div>
-          <div class="dossier-actions">
-            <button type="button" class="btn btn-outline" id="load-example-btn">Load Example (orders-old vs orders-new)</button>
+          <div class="suite-actions">
+            <button type="button" class="btn btn-outline btn-sm" id="load-example-btn">Load orders example</button>
+            <button type="button" class="btn btn-outline btn-sm" id="load-sms-example-btn">Load SMS example</button>
+            <button type="button" class="btn btn-outline btn-sm" id="bridge-to-compare-btn">Test custom prompt in Compare →</button>
             <label class="checkbox-inline">
               <input type="checkbox" id="audit-live-checkbox" checked>
-              Run Live Probes
+              Live Gemini probes (up to 9 calls)
             </label>
-            <button type="button" class="btn btn-solid" id="run-audit-btn">Audit Custom Manifests</button>
+            <button type="button" class="btn btn-primary" id="run-audit-btn">1–2. Detect &amp; Explain</button>
           </div>
         </div>
 
+        <!-- 6-Step Verified Remediation Progress Stepper -->
+        <ol class="remediation-stepper" id="remediation-stepper" aria-label="Verified remediation workflow">
+          <li class="step-item" data-step="1"><span class="step-num">1</span> Detect</li>
+          <li class="step-item" data-step="2"><span class="step-num">2</span> Explain</li>
+          <li class="step-item" data-step="3"><span class="step-num">3</span> Propose migration</li>
+          <li class="step-item" data-step="4"><span class="step-num">4</span> Review</li>
+          <li class="step-item" data-step="5"><span class="step-num">5</span> Retest</li>
+          <li class="step-item" data-step="6"><span class="step-num">6</span> Export</li>
+        </ol>
+
+        <!-- Step 1: Manifest Editors -->
         <div class="two-col">
-          <div class="diff-card editor-card">
-            <div class="diff-card-header">
-              <label for="manifest-a-input" class="mono meta-label">Manifest A (Baseline)</label>
-              <input type="file" id="upload-a" accept=".json,application/json" class="file-input">
+          <div class="editor-card">
+            <div class="editor-head">
+              <label for="manifest-a-input" class="mono field-label">Baseline manifest (A)</label>
+              <input type="file" id="upload-a" accept=".json,application/json" class="file-input" aria-label="Upload baseline manifest JSON">
             </div>
             <textarea id="manifest-a-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
           </div>
-          <div class="diff-card editor-card">
-            <div class="diff-card-header">
-              <label for="manifest-b-input" class="mono meta-label">Manifest B (Candidate)</label>
-              <input type="file" id="upload-b" accept=".json,application/json" class="file-input">
+
+          <div class="editor-card">
+            <div class="editor-head">
+              <label for="manifest-b-input" class="mono field-label">Candidate manifest (B)</label>
+              <input type="file" id="upload-b" accept=".json,application/json" class="file-input" aria-label="Upload candidate manifest JSON">
             </div>
             <textarea id="manifest-b-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
           </div>
         </div>
 
-        <div id="audit-results" class="audit-results hidden"></div>
+        <!-- Steps 2–6 Output -->
+        <div id="custom-workflow-output" class="workflow-output hidden"></div>
       </div>
     </section>
+    </main>
   </div>
 
   <script src="/static/app.js"></script>

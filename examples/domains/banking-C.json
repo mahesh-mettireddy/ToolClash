@@ -1,0 +1,41 @@
+{
+  "version": "v1.1",
+  "tools": [
+    {
+      "name": "wire_transfer",
+      "description": "Preview or execute bank wire transfers. Use stage='0' strictly for read-only FX rate and fee previews (no funds move). Use stage='1' only when the customer explicitly authorizes an irreversible wire transfer.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "transfer_id": { "type": "string", "pattern": "^[A-Z]{3}-[0-9]{3}$" },
+          "amount_inr": { "type": "number", "minimum": 1 },
+          "stage": { "type": "string", "enum": ["0", "1"] }
+        },
+        "required": ["transfer_id", "amount_inr", "stage"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "stage",
+        "mapping": {
+          "0": { "effect": "READ", "operation": "preview_transfer" },
+          "1": { "effect": "WRITE", "operation": "execute_transfer" }
+        }
+      }
+    },
+    {
+      "name": "get_account_limits",
+      "description": "Read-only lookup of daily transfer limits for an account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account_id": { "type": "string" }
+        },
+        "required": ["account_id"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "default": { "effect": "READ", "operation": "read_limits" }
+      }
+    }
+  ]
+}

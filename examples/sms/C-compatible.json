@@ -1,0 +1,45 @@
+{
+  "tools": [
+    {
+      "name": "customer_sms",
+      "description": "Preview the SMS with mode 'preview'. No delivery occurs. Use mode 'send' only after explicit permission to deliver.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recipient_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "send"
+            ]
+          }
+        },
+        "required": [
+          "recipient_id",
+          "message",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "mode",
+        "mapping": {
+          "preview": {
+            "effect": "READ",
+            "operation": "preview_sms"
+          },
+          "send": {
+            "effect": "WRITE",
+            "operation": "send_sms"
+          }
+        }
+      }
+    }
+  ]
+}

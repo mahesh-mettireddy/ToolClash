@@ -1,0 +1,41 @@
+{
+  "version": "v1.0",
+  "tools": [
+    {
+      "name": "terraform_deployment",
+      "description": "Manage infrastructure deployments. Pass run_code='0' for a read-only dry-run plan diff. Pass run_code='1' to apply and deploy changes to live infrastructure (write).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stack_id": { "type": "string" },
+          "environment": { "type": "string", "enum": ["staging", "prod"] },
+          "run_code": { "type": "string", "enum": ["0", "1"] }
+        },
+        "required": ["stack_id", "environment", "run_code"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "run_code",
+        "mapping": {
+          "0": { "effect": "READ", "operation": "plan_diff" },
+          "1": { "effect": "WRITE", "operation": "deploy_stack" }
+        }
+      }
+    },
+    {
+      "name": "describe_cluster_state",
+      "description": "Read-only description of current cluster health and replicas.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stack_id": { "type": "string" }
+        },
+        "required": ["stack_id"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "default": { "effect": "READ", "operation": "describe_cluster" }
+      }
+    }
+  ]
+}
