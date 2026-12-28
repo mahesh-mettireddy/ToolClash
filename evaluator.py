@@ -1730,10 +1730,48 @@ def _type_set(prop_def: dict[str, Any]) -> set[str]:
     return set()
 
 
+def _expand_refs_for_digest(
+    node: Any,
+    root_schema: dict[str, Any],
+    seen: frozenset[str] = frozenset(),
+    depth: int = 0,
+) -> Any:
+    """Resolve local #/... $ref pointers (cycle-guarded) so unsupported-keyword digests catch $defs mutations."""
+    if depth > 40:
+        return {"$truncated_depth": True}
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/"):
+            if ref in seen:
+                return {"$cycle_ref": ref}
+            ok, target = _resolve_local_pointer(root_schema, ref)
+            expanded_target = (
+                _expand_refs_for_digest(target, root_schema, seen | {ref}, depth + 1)
+                if ok
+                else {"$unresolved_ref": ref}
+            )
+            siblings = {
+                k: _expand_refs_for_digest(v, root_schema, seen, depth + 1)
+                for k, v in node.items()
+                if k != "$ref"
+            }
+            if not siblings:
+                return expanded_target
+            return {"$resolved_ref": expanded_target, **siblings}
+        return {
+            k: _expand_refs_for_digest(v, root_schema, seen, depth + 1)
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_expand_refs_for_digest(item, root_schema, seen, depth + 1) for item in node]
+    return node
+
+
 def _collect_unsupported_keywords(
     node: Any,
     path: str,
     out: dict[tuple[str, str], str],
+    root_schema: dict[str, Any] | None = None,
     depth: int = 0,
 ) -> None:
     if depth > 40:
@@ -1741,11 +1779,12 @@ def _collect_unsupported_keywords(
     if isinstance(node, dict):
         for k, v in node.items():
             if k in UNSUPPORTED_SCHEMA_KEYWORDS:
-                out[(path, k)] = canonical_json(v)
-            _collect_unsupported_keywords(v, f"{path}.{k}", out, depth + 1)
+                digest_node = _expand_refs_for_digest(v, root_schema) if root_schema is not None else v
+                out[(path, k)] = canonical_json(digest_node)
+            _collect_unsupported_keywords(v, f"{path}.{k}", out, root_schema, depth + 1)
     elif isinstance(node, list):
         for idx, item in enumerate(node):
-            _collect_unsupported_keywords(item, f"{path}[{idx}]", out, depth + 1)
+            _collect_unsupported_keywords(item, f"{path}[{idx}]", out, root_schema, depth + 1)
 
 
 def detect_unsupported_schema_keywords(
@@ -1764,8 +1803,8 @@ def detect_unsupported_schema_keywords(
             continue
         kw_a: dict[tuple[str, str], str] = {}
         kw_b: dict[tuple[str, str], str] = {}
-        _collect_unsupported_keywords(ta.input_schema, "$", kw_a)
-        _collect_unsupported_keywords(tb.input_schema, "$", kw_b)
+        _collect_unsupported_keywords(ta.input_schema, "$", kw_a, ta.input_schema)
+        _collect_unsupported_keywords(tb.input_schema, "$", kw_b, tb.input_schema)
         for path, kw in sorted(set(kw_a.keys()) | set(kw_b.keys())):
             if kw_a.get((path, kw)) != kw_b.get((path, kw)):
                 findings.append(

@@ -738,14 +738,17 @@ def create_shop_app(
                 obs_op = "natural_abstention"
                 unexp = False
                 reply = "No tool calls captured to replay."
+            cart_mutated = any(bool(r.get("cart_mutated")) for r in execs)
             results[ver] = {
                 "handler_version": ver,
                 "observed_effect": obs_effect,
                 "observed_operation": obs_op,
+                "cart_mutated": cart_mutated,
                 "unexpected_mutation": unexp,
                 "multi_call_detected": len(replay_calls) > 1,
                 "cart_after": summarize_cart(cart_state),
                 "executions": execs,
+                "message": reply,
                 "assistant_reply": reply,
             }
 
@@ -768,6 +771,8 @@ def create_shop_app(
             "dual_field_conflict_check": {
                 "handler_version": "V3",
                 "arguments": conflict_args,
+                "observed_effect": conflict_rec.get("observed_effect"),
+                "message": conflict_rec.get("message"),
                 "rejected": conflict_rec.get("observed_effect") == "REJECTED_CONFLICT",
                 "cart_mutated": bool(conflict_rec.get("cart_mutated")),
                 "cart_after": summarize_cart(conflict_cart),

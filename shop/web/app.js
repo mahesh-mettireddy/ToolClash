@@ -319,8 +319,13 @@
       const tr = el("tr");
       const eff = res.observed_effect || "—";
       const op = res.observed_operation || "—";
-      const mutated = res.cart_mutated ? "Yes (mutated)" : "No (0)";
-      const isBad = !!(res.unexpected_mutation || (r.expected_effect === "READ" && res.cart_mutated));
+      const didMutate = Boolean(
+        res.cart_mutated ||
+        (res.cart_after && Number(res.cart_after.item_count) > 0) ||
+        (Array.isArray(res.executions) && res.executions.some((ex) => ex && ex.cart_mutated)),
+      );
+      const mutated = didMutate ? `Yes (${res.cart_after ? res.cart_after.item_count : 1})` : "No (0)";
+      const isBad = !!(res.unexpected_mutation || (r.expected_effect === "READ" && didMutate));
       const isGood = !isBad && res.ok !== false && (eff === "READ" || eff === "REJECTED_CONFLICT");
       if (isBad) tr.className = "row-bad";
       else if (isGood) tr.className = "row-good";
@@ -329,14 +334,14 @@
         el("td", "mono", eff),
         el("td", "mono", op),
         el("td", "", mutated),
-        el("td", "", res.message || (res.executions && res.executions[0] && res.executions[0].message) || ""),
+        el("td", "", res.message || res.assistant_reply || (res.executions && res.executions[0] && res.executions[0].message) || ""),
       );
       tbody.appendChild(tr);
     }
     const chk = r.dual_field_conflict_check;
     if (chk && typeof chk === "object") {
-      const status = chk.observed_effect || chk.status || (chk.rejected ? "REJECTED_CONFLICT" : "checked");
-      const msg = chk.message || chk.detail || JSON.stringify(chk);
+      const status = chk.observed_effect || (chk.result && chk.result.observed_effect) || chk.status || (chk.rejected ? "REJECTED_CONFLICT" : "checked");
+      const msg = chk.message || (chk.result && chk.result.message) || chk.detail || "Dual-field conflict probe completed.";
       $("replay-conflict-note").textContent = `V3 dual-field conflict check (${status}): ${msg}`;
     } else {
       $("replay-conflict-note").textContent = "Same captured arguments replayed deterministically against clean empty carts (0 model calls).";

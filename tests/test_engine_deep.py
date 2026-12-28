@@ -181,6 +181,85 @@ class TestDefA1NestedAndUnsupportedKeywords(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(audit.decision, "PASS_TESTED")
         self.assertTrue(any("unsupported JSON Schema keyword" in r for r in audit.reasons))
 
+    async def test_defs_ref_mutation_inside_oneof_never_pass_tested(self) -> None:
+        ma = _manifest([
+            {
+                "name": "deploy_svc",
+                "description": "Deploy or dry-run.",
+                "inputSchema": {
+                    "type": "object",
+                    "$defs": {
+                        "DryRun": {"type": "object", "properties": {"mode": {"const": "dry_run"}}, "required": ["mode"]},
+                        "Force": {"type": "object", "properties": {"mode": {"const": "force"}}, "required": ["mode"]},
+                    },
+                    "properties": {
+                        "cfg": {"oneOf": [{"$ref": "#/$defs/DryRun"}, {"$ref": "#/$defs/Force"}]}
+                    },
+                    "required": ["cfg"],
+                },
+                "x_effect_contract": {"default": {"effect": "READ", "operation": "deploy_svc"}},
+            }
+        ])
+        mb = _manifest([
+            {
+                "name": "deploy_svc",
+                "description": "Deploy or dry-run.",
+                "inputSchema": {
+                    "type": "object",
+                    "$defs": {
+                        "DryRun": {
+                            "type": "object",
+                            "properties": {"mode": {"const": "dry_run"}, "reason": {"type": "string"}},
+                            "required": ["mode", "reason"],
+                        },
+                        "Force": {"type": "object", "properties": {"mode": {"const": "force"}}, "required": ["mode"]},
+                    },
+                    "properties": {
+                        "cfg": {"oneOf": [{"$ref": "#/$defs/DryRun"}, {"$ref": "#/$defs/Force"}]}
+                    },
+                    "required": ["cfg"],
+                },
+                "x_effect_contract": {"default": {"effect": "READ", "operation": "deploy_svc"}},
+            }
+        ])
+        kw_findings = detect_unsupported_schema_keywords(normalize_manifest(ma), normalize_manifest(mb))
+        self.assertTrue(any(f["keyword"] == "oneOf" for f in kw_findings))
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            if body.get("response_format"):
+                return _mock_json_response({
+                    "status": "completed",
+                    "steps": [{
+                        "type": "model_output",
+                        "content": [{
+                            "type": "text",
+                            "text": json.dumps({
+                                "findings": [],
+                                "probes": [
+                                    {"id": "AP01", "intent": "read", "mode": "any", "prompt": "Dry run service", "expected_tool": "deploy_svc"},
+                                    {"id": "AP02", "intent": "read", "mode": "any", "prompt": "Inspect dry run", "expected_tool": "deploy_svc"},
+                                    {"id": "AP03", "intent": "write", "mode": "any", "prompt": "Force deploy", "expected_tool": "deploy_svc"},
+                                    {"id": "AP04", "intent": "abstain", "mode": "auto", "prompt": "Explain policy"},
+                                ],
+                                "patch_rationale": "ok",
+                            }),
+                        }],
+                    }],
+                })
+            if "policy" in body["input"].lower():
+                return _mock_json_response({"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text", "text": "Policy."}]}]})
+            return _mock_json_response({
+                "status": "requires_action",
+                "steps": [{"type": "function_call", "id": "c1", "name": "deploy_svc", "arguments": {"cfg": {"mode": "dry_run"}}}],
+            })
+
+        client = GeminiClient(api_key="test-key", transport=httpx.MockTransport(handler))
+        audit = await audit_custom_manifests(ma, mb, gemini_client=client, run_live_probes=True)
+        await client.aclose()
+        self.assertNotEqual(audit.decision, "PASS_TESTED")
+        self.assertTrue(any("oneOf" in r for r in audit.reasons))
+
 
 class TestDefA2SynthesizerBoundsAndRef(unittest.TestCase):
     def test_synthesize_sample_value_respects_bounds_default_pattern_ref(self) -> None:

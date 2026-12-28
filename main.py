@@ -795,6 +795,11 @@ def create_app(
             raw_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=False)
             pin_aa = evaluate_cell("A", "A", cap_a, tools_a, case, pinned=True)
             pin_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=True)
+            for cell in (raw_aa, raw_ab, pin_aa):
+                if cell.verdict == "WRONG_EFFECT":
+                    cell.verdict = "UNVERIFIED_SEMANTICS"
+                    cell.passed = False
+                    cell.reason = "Trace expected_effect is UNKNOWN/ambiguous; effect safety cannot be certified."
             proof = compute_proof("A", tools_a, "B", tools_b, case)
             counts = RunCounts(
                 total_cells=2,

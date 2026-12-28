@@ -372,6 +372,8 @@ class TestReliabilityTrackB(unittest.TestCase):
             ev_s = client.get(f"/api/traces/{unk_safe.trace_id}").json()["evaluation"]
             self.assertEqual(ev_s["decision"], "UNVERIFIED")
             self.assertEqual(ev_s["exit_code"], 1)
+            self.assertEqual(ev_s["raw"]["A->A"]["verdict"], "UNVERIFIED_SEMANTICS")
+            self.assertEqual(ev_s["raw"]["A->B"]["verdict"], "UNVERIFIED_SEMANTICS")
 
     def test_concurrent_cart_reset_version_during_chat(self) -> None:
         # DEF-B4: Async race tests across await gc.capture()
