@@ -15,7 +15,7 @@ Applied throughout the ToolClash hardening cycles (including `feat/overnight-rel
 
 1. **GSD Phased Execution & Parallel Fix Tracks**:
    - Baseline reproduction first (`16/16` original -> `60/60` pre-council -> Round 1 Council findings -> 3 parallel isolated-worktree tracks: Track A engine, Track B backend/shop reliability, Track C frontend/CSP -> fresh independent Round 2 verifier).
-   - Verified totals after Round 1 hardening: **`94/94`** Python `unittest` tests (`test_engine_deep.py` 22, `test_reliability.py` 8), **`27/27`** Node JS tests (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16), **`3/3`** SMS checks, `bundle.py --check` OK (`6` files synced + `shop/web/*` CSP scan).
+   - Verified totals after Round 1 & Round 2 hardening: **`95/95`** Python `unittest` tests (`test_engine_deep.py` 23, `test_reliability.py` 8), **`27/27`** Node JS tests (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16), **`3/3`** SMS checks, `bundle.py --check` OK (`6` files synced + `shop/web/*` CSP scan).
 2. **Karpathy-Inspired & Gravitas Engineering**:
    - Explicit assumptions and Section 7 hardening log in `docs/ARCHITECTURE_DECISIONS.md`.
    - Keep existing FastAPI + Pydantic v2 + `httpx` + `jsonschema` + Firestore + vanilla HTML/CSS/JS stack; no unnecessary frameworks or speculative abstractions.

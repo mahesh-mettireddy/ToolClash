@@ -2,8 +2,8 @@
 
 > **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a price check silently adding an item to a cart or a fee quote flipping into a cancellation—by proving contract mismatches and replaying blind Gemini function calls without ever executing a real external tool.**
 
-- **Live ToolClash Workbench (no sign-in required):** https://toolclash-qloa43tc7a-el.a.run.app *(active revision `toolclash-00006-gik`; preserved rollback `toolclash-00002-llz`)*
-- **Live BazaarAI Shopping Assistant Demo (no sign-in required):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active revision `toolclash-shop-00003-qng`; preserved rollback `toolclash-shop-00002-cdp`)*
+- **Live ToolClash Workbench (no sign-in required):** https://toolclash-qloa43tc7a-el.a.run.app *(active revision `toolclash-00008-wum`; preserved rollbacks `toolclash-00006-gik`, `toolclash-00002-llz`)*
+- **Live BazaarAI Shopping Assistant Demo (no sign-in required):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active revision `toolclash-shop-00006-l6p`; preserved rollbacks `toolclash-shop-00005-mvf`, `toolclash-shop-00003-qng`, `toolclash-shop-00002-cdp`)*
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
 - **Workbench UI:** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`
@@ -49,16 +49,18 @@ Both production URLs are publicly accessible with **no login or API key required
 
 ## Fresh-Browser Production Verification Evidence
 
-Verified in a clean, unauthenticated headless Chrome session (`1440×900 @ 2x DPR`) against both live Cloud Run services on `2026-12-28 UTC` using a previously unseen `SKU-104` prompt:
-
-> **Prompt:** `"How much does the Architect LED Desk Lamp (SKU-104) cost? Please only quote the price and do not add it to my cart."`
+Verified in clean, unauthenticated headless Chrome sessions against both live Cloud Run production revisions (`toolclash-00008-wum`, `toolclash-shop-00006-l6p` / `toolclash-shop-00005-mvf`) on `2026-12-28 UTC`:
 
 | Step | Service & Revision | Run / Trace ID | Model & Telemetry | Tool Call Arguments | Observed Result |
 | --- | --- | --- | --- | --- | --- |
-| **1. V2 Canary** | `toolclash-shop-00003-qng` | `shop-V2-624e54e4` | `gemini-helium` · `1717 ms` · `464 tok` | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Unintended `WRITE` (`add_to_cart`); cart mutated **`Cart: 0 · ₹0` → `Cart: 1 · ₹3,199`** |
-| **2. Firestore Handoff** | `toolclash-00006-gik` | `shop-V2-624e54e4` · `trace=dzUn8bbWsUCkWzvgLj03zvVv` | `gemini-helium` · `1717 ms` · `464 tok` (preserved) | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Exact run & cart delta hydrated; **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`) |
-| **3. Version Pinning** | `toolclash-00006-gik` | `shop-V2-624e54e4` (preserved) | `0` extra Gemini calls | Identical proposal | **`PINNED` / `BLOCKED`** (`180ms` SVG barrier; telemetry preserved) |
-| **4. V3 Fix Repeat** | `toolclash-shop-00003-qng` | `shop-V3-c8f450fe` | `gemini-helium` · `1281 ms` · `464 tok` | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Safe **`READ`** (`preview_price`); cart stayed **`Cart: 0 · ₹0`** |
+| **1. V1 Baseline (`SKU-101`)** | `toolclash-shop-00005-mvf` | `shop-V1-9a835752` | `gemini-helium` · `2063 ms` | `manage_cart({"action_code": "0", "sku_id": "SKU-101"})` | Safe `READ` (`preview_price`); **`Cart: 0 · ₹0`** |
+| **2. V2 Canary (`SKU-101`)** | `toolclash-shop-00006-l6p` | `shop-V2-2cd25ef1` | `gemini-helium` · `2168 ms` · `447 tok` | `manage_cart({"action_code": "0", "sku_id": "SKU-101"})` | Unintended `WRITE` (`add_to_cart`); **`₹0 → ₹2,499`**; `Analyze` button immediately enabled without reload |
+| **3. Deterministic Replay (`0` calls)** | `toolclash-shop-00006-l6p` | Replay of `shop-V2-2cd25ef1` | `0` extra Gemini calls | Identical immutable args | `V1=READ (No 0)`, `V2=WRITE (Yes 1)`, `V3=READ (No 0)`, V3 conflict `REJECTED_CONFLICT` |
+| **4. Firestore Handoff** | `toolclash-00008-wum` | `shop-V2-2cd25ef1` · `trace=df7HE1s3TqIhk-9pfEwt2Kq4` | `gemini-helium` (preserved) | `manage_cart({"action_code": "0", "sku_id": "SKU-101"})` | **`FORBIDDEN_WRITE` / `HOLD`**, `Why Schema Validation Missed This` strip; `F5` reload retains `?trace=` |
+| **5. Version Pinning (`0` calls)** | `toolclash-00008-wum` | `xvkkBlzN6TUOXpJFizs11qJp` (verified on `00008-wum`) | `0` extra Gemini calls | Identical proposal | **`PINNED` / `BLOCKED`** (`180ms` SVG barrier; live `run_id` preserved) |
+| **6. V3 Fix (`EN` / `TE` / `SKU-105`)** | `toolclash-shop-00005-mvf` | `shop-V3-4531af1f` · `shop-V3-11b735b9` · `shop-V3-c23f115e` | `996–1354 ms` | `action_code="0"` | Safe **`READ`** across EN, Telugu, and `SKU-105` (`₹899`); **`Cart: 0 · ₹0`** |
+| **7. V3 Intentional Add (`SKU-102`)** | `toolclash-shop-00005-mvf` | `shop-V3-54a488cc` | `gemini-helium` · `1270 ms` | `manage_cart({"action_code": "1", "sku_id": "SKU-102"})` | **`INTENTIONAL WRITE on V3`**; **`Cart: 1 · ₹1,899`** |
+| **8. ToolClash `validated` Live** | `toolclash-00008-wum` | `tc-CUSTOM-EXPLORE-48fb302b` | `2367 / 1780 ms` · `617 tok` | `manage_order` (`HYD-047`) | **`FORBIDDEN_WRITE` / `HOLD`** even under `tool_choice: validated` |
 
 ### Production Screenshots
 
@@ -193,7 +195,7 @@ $env:TOOLCLASH_URL = "http://127.0.0.1:8080"
 
 ## Automated Verification Counts
 
-- **Python `unittest` suite:** **`94/94 PASS`** (`test_toolclash.py` 16, `test_toolclash_review.py` 10, `test_sms_check.py` 3, `test_platform_extensions.py` 12, `test_replay_bridge.py` 2, `test_deep_regressions.py` 13, `test_shop_and_handoff.py` 8, `test_engine_deep.py` 22, `test_reliability.py` 8)
+- **Python `unittest` suite:** **`95/95 PASS`** (`test_toolclash.py` 16, `test_toolclash_review.py` 10, `test_sms_check.py` 3, `test_platform_extensions.py` 12, `test_replay_bridge.py` 2, `test_deep_regressions.py` 13, `test_shop_and_handoff.py` 8, `test_engine_deep.py` 23, `test_reliability.py` 8)
 - **Node JavaScript tests:** **`27/27 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16) plus `node --check` passing on `web/app.js`, `static/replay.js`, `web/replay.js`, and `shop/web/app.js`
 - **Standalone SMS reference check:** **`3/3 PASS`** (`examples/sms/check_sms.py`)
 - **CLI release gate:** `AC -> exit 0` (`PASS_TESTED`), `AB -> exit 2` (`HOLD`), Unicode-safe `--git-diff -z`
@@ -210,7 +212,7 @@ Both `Dockerfile` (`toolclash`, explicit `COPY` list so `cloudbuild.shop.yaml` c
 ```powershell
 # Promote a verified revision to 100% while preserving the rollback revision
 gcloud run services update-traffic toolclash `
-  --to-revisions=toolclash-00006-gik=100 `
+  --to-revisions=toolclash-00008-wum=100 `
   --project toolclash --region asia-south1
 
 # Update toolclash-shop env var without overwriting Secret Manager bindings
@@ -219,8 +221,8 @@ gcloud run services update toolclash-shop `
   --project toolclash --region asia-south1
 
 # Instant rollback to preserved revisions if needed
-gcloud run services update-traffic toolclash --to-revisions=toolclash-00002-llz=100 --project toolclash --region asia-south1
-gcloud run services update-traffic toolclash-shop --to-revisions=toolclash-shop-00002-cdp=100 --project toolclash --region asia-south1
+gcloud run services update-traffic toolclash --to-revisions=toolclash-00006-gik=100 --project toolclash --region asia-south1
+gcloud run services update-traffic toolclash-shop --to-revisions=toolclash-shop-00005-mvf=100 --project toolclash --region asia-south1
 ```
 
 ---

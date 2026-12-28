@@ -1,7 +1,7 @@
 # ToolClash • Elephant Decision Table (Shared Contracts)
 
-**Baseline commit:** `04a487aca230f0e6748c8b2b5e27cec90c326218` (`main`)  
-**Implementation branch:** `feat/carbon-high-hardening`  
+**Baseline commit:** `e846ff0f7f0022a007edb40f206c087c28e75ef6` (`main` prior to overnight hardening)  
+**Latest branch:** `main` (merged `feat/overnight-release-hardening`)  
 **Core invariant:** Strict neuro-symbolic separation. Gemini proposes function calls and semantic-drift analyses (`store: false`). Deterministic Python validates schemas, simulates declared `x_effect_contract` outcomes, proves compatibility/disjointness, and issues every release verdict. Never executes uploaded tools or real handlers.
 
 ## 1. Authoritative Single Decision Function (`evaluator.decide_run`)
@@ -89,5 +89,5 @@ Following a Round 1 five-persona blind engineering council, three parallel fix t
 2. **Responsive Breakpoints, Motion & A11y (`DEF-C3`, `DEF-C6`, `DEF-C7`):** Raised `web/styles.css` header wrap breakpoint to `1120px` (resolving `768×1024` overlap), fixed `360×800` tab/version-switcher wrapping without clipping, set `.shop-header` static below `768px`, added `prefers-reduced-motion: reduce` + subtle `cartPulse`, wired `POST /api/replay` UI + `SKU-104` chip + 3-line *"Why Schema Validation Missed This"* strip, hardened `bundle.py` CSP scanner (incl. `shop/web/*` scan and `?v=<sha8>` cache-busting on `replay.html`), and expanded `tests/app.test.cjs`.
 3. **Request Race Safety (`DEF-C5`):** Added `AbortController` + monotonic `reqSeq`, `prevVersion` rollback, and button locking in `shop/web/app.js`, plus captured `reqKey` writes in Test Suite and `descRemedSeq`/`retestSeq`/`auditEditVersion` guards in Manifest Audit.
 
-**Verified Test Totals:** `94/94` Python `unittest` (`test_engine_deep.py` 22, `test_reliability.py` 8), `27/27` Node JS tests (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16), `3/3` SMS checks, `bundle.py --check` OK (`6` files synced + `shop/web/*` CSP scan).
+**Verified Test Totals:** `95/95` Python `unittest` (`test_engine_deep.py` 23, `test_reliability.py` 8), `27/27` Node JS tests (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16), `3/3` SMS checks, `bundle.py --check` OK (`6` files synced + `shop/web/*` CSP scan).
 

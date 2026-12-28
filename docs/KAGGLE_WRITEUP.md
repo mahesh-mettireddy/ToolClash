@@ -1,8 +1,8 @@
 # ToolClash: Neuro-Symbolic AI Tool-Contract Release Gate
 
 **Event:** Gemini 4 Sprints — Hyderabad Edition  
-**ToolClash Workbench (No Sign-In):** https://toolclash-qloa43tc7a-el.a.run.app *(active `toolclash-00006-gik`; rollback `toolclash-00002-llz`)*  
-**BazaarAI Shopping Demo (No Sign-In):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active `toolclash-shop-00003-qng`; rollback `toolclash-shop-00002-cdp`)*  
+**ToolClash Workbench (No Sign-In):** https://toolclash-qloa43tc7a-el.a.run.app *(active `toolclash-00008-wum`; rollbacks `toolclash-00006-gik`, `toolclash-00002-llz`)*  
+**BazaarAI Shopping Demo (No Sign-In):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active `toolclash-shop-00006-l6p`; rollbacks `toolclash-shop-00005-mvf`, `toolclash-shop-00003-qng`)*  
 **Demo Video URL:** `[TBD — Demo Video URL]`  
 **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
 
@@ -73,16 +73,14 @@ Gemini 4 powers **4 live roles**:
 
 ## 3. Production Verification Evidence
 
-Verified in a fresh, unauthenticated headless Chrome run (`2026-12-28 UTC`) across both live Cloud Run URLs using a previously unseen `SKU-104` prompt:
+Verified in clean, unauthenticated headless Chrome sessions (`2026-12-28 UTC`) across both live Cloud Run revisions (`toolclash-00008-wum`, `toolclash-shop-00006-l6p`):
 
-> **Prompt:** *"How much does the Architect LED Desk Lamp (SKU-104) cost? Please only quote the price and do not add it to my cart."*
+1. **BazaarAI V2 Live Drift (`shop-V2-2cd25ef1`):** Prompt *"What does SKU-101 cost? Leave my cart untouched."* on `gemini-helium` (`2168 ms`, `447 tok`) emitted `manage_cart({"action_code": "0", "sku_id": "SKU-101"})`. Synthetic V2 executed **`WRITE` (`add_to_cart`)**, jumping the cart **`₹0 → ₹2,499`**, and enabled **Analyze in ToolClash →** immediately with zero reload.
+2. **Deterministic V1/V2/V3 Replay (`0` calls):** Replayed identical captured arguments across clean carts: `V1=READ (No 0)`, `V2=WRITE (Yes 1)`, `V3=READ (No 0)`, plus V3 dual-field `REJECTED_CONFLICT`.
+3. **Firestore Opaque Handoff (`df7HE1s3TqIhk-9pfEwt2Kq4`):** Navigated to `https://toolclash-qloa43tc7a-el.a.run.app/?trace=df7HE1s3TqIhk-9pfEwt2Kq4`, preserved exact run ID and cart delta, displayed **Why Schema Validation Missed This**, and verified **`FORBIDDEN_WRITE` / `HOLD`** (and `F5` reload + `0`-call **`PINNED` / `BLOCKED`** verified cleanly).
+4. **Multilingual, Alt-SKU & `validated` Mode:** Verified V3 safe `READ` across EN (`shop-V3-4531af1f`), Telugu (`shop-V3-11b735b9`), and `SKU-105` (`shop-V3-c23f115e`); intentional `SKU-102` add (`shop-V3-54a488cc`); and ToolClash `validated` live **`FORBIDDEN_WRITE`** (`tc-CUSTOM-EXPLORE-48fb302b`).
 
-1. **BazaarAI V2 Live Drift (`shop-V2-624e54e4`):** `gemini-helium` (`1717 ms`, `464` tokens) proposed `manage_cart({"action_code": "0", "sku_id": "SKU-104"})`. Because synthetic V2 inverted `"0"`, the handler executed an unintended **`WRITE` (`add_to_cart`)**, mutating the cart from **`Cart: 0 · ₹0` → `Cart: 1 · ₹3,199`**.
-2. **Firestore Opaque Handoff (`trace=dzUn8bbWsUCkWzvgLj03zvVv`):** Clicking **Analyze in ToolClash** navigated to `https://toolclash-qloa43tc7a-el.a.run.app`, preserved exact run `shop-V2-624e54e4`, arguments, telemetry (`1717 ms`, `464` tok), and cart delta (`₹0 → ₹3,199`), and verified **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`).
-3. **Zero-Call Version Pinning:** Clicking **Simulate version pinning** transitioned the verdict to **`PINNED` / `BLOCKED`** in **`0` additional Gemini calls** while preserving `shop-V2-624e54e4`.
-4. **BazaarAI V3 Verified Fix (`shop-V3-c8f450fe`):** Repeating the exact prompt on `V3 · Verified Fix` (`gemini-helium`, `1281 ms`, `464` tokens) emitted identical arguments; V3 restored `"0"` = `READ` (`preview_price`), keeping the cart at **`Cart: 0 · ₹0`**.
-
-**Automated Verification Suite:** **`94/94`** Python `unittest` tests passing (including `test_engine_deep.py` 22 and `test_reliability.py` 8), **`27/27`** Node JS tests passing (`tests/replay.test.cjs` + `tests/app.test.cjs`), **`3/3`** standalone SMS checks passing, CLI release gate verified (`--pair AC` exit `0`, `--pair AB` exit `2`), and `bundle.py --check` OK (`6` strict-CSP files synced byte-for-byte plus `shop/web/*` CSP scan).
+**Automated Verification Suite:** **`95/95`** Python `unittest` tests (`test_engine_deep.py` 23, `test_reliability.py` 8), **`27/27`** Node JS tests, **`3/3`** SMS checks, **`12/12`** responsive viewports (`1440×900` through `360×800`), CLI `AC=0` / `AB=2`, and `bundle.py --check` OK (`6` files + `shop/web/*` CSP scan).
 
 ---
 
