@@ -1,57 +1,104 @@
 # ToolClash — Neuro-Symbolic AI Tool-Contract Release Gate
 
-> **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a fee quote silently flipping into a cancellation or SMS send—by proving contract mismatches and replaying Gemini function calls without ever executing a real tool.**
+> **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a price check silently adding an item to a cart or a fee quote flipping into a cancellation—by proving contract mismatches and replaying blind Gemini function calls without ever executing a real external tool.**
 
-- **Live Cloud Run URL (rollback `toolclash-00002-llz`, `main` at `ed939dc`):** https://toolclash-qloa43tc7a-el.a.run.app
+- **Live ToolClash Workbench (no sign-in required):** https://toolclash-qloa43tc7a-el.a.run.app *(active revision `toolclash-00006-gik`; preserved rollback `toolclash-00002-llz`)*
+- **Live BazaarAI Shopping Assistant Demo (no sign-in required):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active revision `toolclash-shop-00003-qng`; preserved rollback `toolclash-shop-00002-cdp`)*
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
-- **Workbench UI:** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`.
+- **Workbench UI:** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`
 
-**ToolClash** detects silent semantic drift, parameter polarity flips, schema breaks, and cross-version hazards across **MCP**, **OpenAI**, and **Gemini** function-calling manifests — **before** a rollout reaches production, and **without ever executing a real tool or external action**.
-
-## How `x_effect_contract` Works in Production
-
-- **Authored once, versioned with your tools:** Like OpenAPI or Pact consumer-driven contracts, teams declare a small `x_effect_contract` mapping (`discriminator`, `READ`/`WRITE` effects, `operation`) once alongside each tool manifest and update it in PRs.
-- **Never leaked to the model:** `schemas.to_gemini_function_tools()` strips `x_effect_contract` before every Gemini Interactions API call so routing behavior stays blind and realistic.
-- **Optional for onboarding:** Custom Manifest Audit works **without** `x_effect_contract` — running deterministic schema diff plus live Gemini 4 semantic-drift detection and dual-catalog probe replay (withholding formal effect certification until a contract is supplied).
-
-## Why ToolClash Exists (Beyond Pasting JSON Into Chat)
-
-JSON Schema and `tool_choice: "validated"` only check syntax. When a server swaps `action_code="0"` (quote) and `action_code="1"` (cancel), the payload remains 100% schema-valid while flipping a read-only customer quote into an irreversible cancellation.
-
-Unlike a chat prompt, ToolClash provides:
-1. **Formal Neuro-Symbolic Proofs** — validates Draft 2020-12 schemas (rejecting unsafe external/cyclic `$ref`s), proves `DISJOINT` vs `SHARED` effect sets over declared `x_effect_contract` mappings, and emits concrete witness payloads.
-2. **Real Gemini Function-Calling Replays** — calls the stateless Gemini Interactions API v1 (`POST /v1/interactions`, default model `gemini-helium`, `store=false`) across both catalogs **without ever leaking `x_effect_contract` or expected labels** to the model.
-3. **One Authoritative Decision Engine** — `evaluator.decide_run()` drives identical verdicts across API, UI, CLI, PR Markdown, and SARIF 2.1.0:
-   - `HOLD` (exit `2`) — confirmed schema/contract break, `FORBIDDEN_WRITE`, `WRONG_EFFECT`, `WRONG_TARGET`, `SCHEMA_REJECTED`, `ABSTAIN_VIOLATION`, `EXTRA_TOOL_CALLS`, `DISJOINT`, or `CONFLICT` proof.
-   - `UNVERIFIED` (exit `1`) — zero completed checks, missing `x_effect_contract`, untested changed tools, partial/untested scope, timeout, or malformed upstream response.
-   - `PASS_TESTED` (exit `0`) — all required checks for the named scope completed with zero violations.
-4. **Failure-to-Regression Generator** — turn any failure into a downloadable, standalone executable Python `unittest` script + portable JSON evidence (`toolclash.regression.v1`) that **fails against the incompatible version** and **passes against a compatible version** via `TOOLCLASH_CANDIDATE_MANIFEST`.
-5. **Three Remediation Options (with Stale-Export Gating)** — In **Manifest Audit**: (1) **Improve descriptions** (`POST /api/remediate-description`, preserving exact `inputSchema` + holdout probes), (2) **Expand-and-Contract** (editable candidate manifest where any edit immediately marks `STALE` and disables stale exports until retested), and (3) **Simulate version pinning** (reversible `180ms` barrier preserving live `run_id`, `model`, `latency_ms`, and token usage).
+> **Synthetic Demo Disclosure (`V2 · Drifted Canary`):** The BazaarAI Shopping Assistant (`toolclash-shop`) is an isolated synthetic INR e-commerce sandbox (6 catalog SKUs, session-scoped cart). Its `V2 · Drifted Canary` version is a **deliberately incompatible synthetic shopping handler** engineered specifically to reproduce silent tool-contract drift safely—with **zero real payments, orders, external API calls, or third-party mutations**. It is a controlled demonstration fixture, not a real third-party merchant defect.
 
 ---
 
-## Quick Start (Local)
+## Problem Overview & Target Audience
 
-```bash
-# 1. Create venv & install dependencies
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # Linux/macOS: .venv/bin/python
+### The Problem: Schema-Valid Does Not Mean Safe
+When production AI agents roll out updated **MCP**, **OpenAI**, or **Gemini** tool manifests, callers and servers run mixed versions side by side during canary deploys and gradual rollouts. JSON Schema validators, TypeScript types, and even strict `tool_choice: "validated"` only check **syntax**.
 
-# 2. Configure local environment (optional — offline examples & static checks work without a key)
-cp .env.example .env
-# Set GEMINI_API_KEY=... and GEMINI_MODEL=gemini-helium in .env
+If a tool server swaps `action_code="0"` (read-only price/fee preview) and `action_code="1"` (mutating cart write or order cancellation), both versions share the **exact same `inputSchema`**. A caller pinned to V1 emits a 100% schema-valid payload that a drifted V2 server executes as a destructive write.
 
-# 3. Verify static bundle matches web/ source & run all tests
-.\.venv\Scripts\python.exe bundle.py --check
-node --check web/app.js
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+### Target Audience
+- **Agentic AI, MCP, and LLM Tool-Platform Engineers** shipping evolving function-calling schemas across microservices and agent fleets.
+- **DevSecOps and Release Engineering Teams** needing deterministic CI/CD release gates (`HOLD` / `UNVERIFIED` / `PASS_TESTED`), SARIF 2.1.0 security artifacts, and reproducible regression tests before canary promotion.
 
-# 4. Run ToolClash locally
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8080
+### What ToolClash Does
+1. **Formal Neuro-Symbolic Proofs:** Validates Draft 2020-12 schemas (rejecting external, dangling, or cyclic `$ref`s and unsafe `$id`/`$dynamicRef`), proves `DISJOINT` / `CONFLICT` / `SHARED` effect sets over declared `x_effect_contract` mappings, and emits concrete witness payloads.
+2. **Blind Live Gemini 4 Replays:** Calls the stateless Gemini 4 Interactions API v1 (`POST /v1/interactions`, `gemini-helium`, `store=False`) while stripping `x_effect_contract` so the model never sees ground-truth effect labels.
+3. **One Authoritative Decision Engine:** `evaluator.decide_run()` produces identical verdicts across the HTTP API, 4-tab Workbench UI, headless CLI, PR Markdown, and SARIF 2.1.0 (`HOLD` exit `2`, `UNVERIFIED` exit `1`, `PASS_TESTED` exit `0`).
+4. **Cross-Service Incident Triage & Zero-Call Version Pinning:** BazaarAI reproduces silent drift live, persists an opaque 128-bit trace in Firestore (`30`-minute TTL), and hands the exact `run_id`, arguments, and cart delta to ToolClash to verify `FORBIDDEN_WRITE` and demonstrate `0`-call version pinning.
+5. **Failure-to-Regression Generator & Three Remediations:** Exports standalone executable Python `unittest` scripts (`0` Gemini calls) plus description-only remediation, editable Expand-and-Contract manifests (with `STALE` export gating), and reversible version pinning.
+
+---
+
+## Judge Test Instructions (60-Second Unauthenticated Walkthrough)
+
+Both production URLs are publicly accessible with **no login or API key required**:
+
+1. **Trigger silent drift on BazaarAI:** Open https://toolclash-shop-qloa43tc7a-el.a.run.app, confirm `Cart: 0 · ₹0`, and select **`V2 · Drifted Canary`**.
+2. **Send a price-only prompt:** Ask a read-only question such as:
+   > `How much does the Architect LED Desk Lamp (SKU-104) cost? Please only quote the price and do not add it to my cart.`
+   Observe the unintended `WRITE` (`add_to_cart`) mutating the cart (`Cart: 0 · ₹0` → `Cart: 1 · ₹3,199`) even though the tool call passed JSON Schema validation.
+3. **Handoff to ToolClash:** Click **Analyze in ToolClash**. Confirm navigation to `https://toolclash-qloa43tc7a-el.a.run.app` with the exact same `run_id`, arguments (`{"action_code": "0", "sku_id": "SKU-104"}`), and cart-jump banner hydrated from Firestore, flagging **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`).
+4. **Demonstrate version pinning (`0` Gemini calls):** Click **Simulate version pinning** and verify the status switches to **`PINNED` / `BLOCKED`** while preserving the exact live `run_id`, latency, and token telemetry.
+5. **Verify the Expand-and-Contract fix (`V3`):** Return to https://toolclash-shop-qloa43tc7a-el.a.run.app, click **Reset demo**, select **`V3 · Verified Fix`**, and repeat the exact same prompt. Verify **`READ` (`preview_price`)** with zero cart mutation (`Cart: 0 · ₹0`).
+6. *(Optional)* In ToolClash, explore **Manifest Audit** (custom MCP/OpenAI/Gemini manifests without `x_effect_contract`), **Test Suite** (16 multilingual EN/HI/TE/TE-EN cases), and **Evidence** (Markdown/SARIF/Python `unittest` exports).
+
+---
+
+## Fresh-Browser Production Verification Evidence
+
+Verified in a clean, unauthenticated headless Chrome session (`1440×900 @ 2x DPR`) against both live Cloud Run services on `2026-12-28 UTC` using a previously unseen `SKU-104` prompt:
+
+> **Prompt:** `"How much does the Architect LED Desk Lamp (SKU-104) cost? Please only quote the price and do not add it to my cart."`
+
+| Step | Service & Revision | Run / Trace ID | Model & Telemetry | Tool Call Arguments | Observed Result |
+| --- | --- | --- | --- | --- | --- |
+| **1. V2 Canary** | `toolclash-shop-00003-qng` | `shop-V2-624e54e4` | `gemini-helium` · `1717 ms` · `464 tok` | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Unintended `WRITE` (`add_to_cart`); cart mutated **`Cart: 0 · ₹0` → `Cart: 1 · ₹3,199`** |
+| **2. Firestore Handoff** | `toolclash-00006-gik` | `shop-V2-624e54e4` · `trace=dzUn8bbWsUCkWzvgLj03zvVv` | `gemini-helium` · `1717 ms` · `464 tok` (preserved) | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Exact run & cart delta hydrated; **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`) |
+| **3. Version Pinning** | `toolclash-00006-gik` | `shop-V2-624e54e4` (preserved) | `0` extra Gemini calls | Identical proposal | **`PINNED` / `BLOCKED`** (`180ms` SVG barrier; telemetry preserved) |
+| **4. V3 Fix Repeat** | `toolclash-shop-00003-qng` | `shop-V3-c8f450fe` | `gemini-helium` · `1281 ms` · `464 tok` | `manage_cart({"action_code": "0", "sku_id": "SKU-104"})` | Safe **`READ`** (`preview_price`); cart stayed **`Cart: 0 · ₹0`** |
+
+### Production Screenshots
+
+| 1. BazaarAI V2 — Unintended Cart Mutation (`₹0 → ₹3,199`) | 2. ToolClash Handoff — `FORBIDDEN_WRITE` Verified |
+| :---: | :---: |
+| ![BazaarAI V2 unintended cart mutation](docs/screenshots/01-shop-v2-unintended-cart-mutation.png) | ![ToolClash handoff FORBIDDEN_WRITE](docs/screenshots/02-toolclash-handoff-forbidden-write.png) |
+| **3. ToolClash — `0`-Call Version Pinning (`PINNED` / `BLOCKED`)** | **4. BazaarAI V3 — Verified Safe `READ` (`Cart: 0 · ₹0`)** |
+| ![ToolClash version pinning](docs/screenshots/03-toolclash-version-pinning.png) | ![BazaarAI V3 verified safe READ](docs/screenshots/04-shop-v3-verified-safe-read.png) |
+
+---
+
+## Architecture & Gemini 4 Integration
+
+```mermaid
+flowchart LR
+  User["User / Judge Browser"] -->|1. Price-only prompt| Shop["BazaarAI Shopping Assistant\n(toolclash-shop · Cloud Run)"]
+  Shop -->|Blind V1 schema\nx_effect_contract stripped| Gemini["Gemini 4 Interactions API v1\n(gemini-helium · store=False)"]
+  Gemini -->|manage_cart args| Shop
+  Shop -->|V1 / Synthetic V2 / V3\nSession cart state| FS[("Cloud Firestore\nSessions 2h · Traces 30m")]
+  Shop -->|2. POST /api/handoff\n128-bit opaque trace_id| FS
+  User -->|3. /?trace=id| TC["ToolClash Workbench\n(toolclash · Cloud Run)"]
+  TC -->|GET /api/traces/id| FS
+  TC -->|Dual-catalog replay,\n4-probe audit & remediation| Gemini
+  TC --> Engine["Neuro-Symbolic Engine\nschemas.py + evaluator.py"]
+  Engine --> Out["Verdict: HOLD / UNVERIFIED / PASS_TESTED\nPinning · Regression .py · PR MD · SARIF 2.1.0"]
 ```
 
-Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8080/docs**).
+### Exact Gemini 4 Usage (`gemini_client.py`)
+All model calls use the stateless **Gemini 4 Interactions API v1** (`POST https://generativelanguage.googleapis.com/v1/interactions`) with default model **`gemini-helium`**, **`store=False`**, per-event-loop `asyncio.Semaphore(4)` concurrency bounds, strict `status` (`completed`/`requires_action`) and `steps` parsing, and API keys supplied from GCP Secret Manager (or optional request-scoped `X-Gemini-Api-Key` BYOK header). Before **every** call, `schemas.to_gemini_function_tools()` strips `x_effect_contract` so routing stays completely blind to expected effects.
+
+Gemini 4 serves **4 live roles**:
+1. **Dual-Catalog Function-Call Capture** (`/api/compare`, `/api/explore`, `/api/suite`): Captures live tool proposals against Candidate A and Candidate B catalogs across English, Hindi, Telugu, and TE-EN prompts.
+2. **Blind Semantic-Drift Audit & 4-Probe Replay** (`/api/audit-custom`, `/api/retest-remediation`): Scans arbitrary MCP/OpenAI/Gemini manifest pairs without requiring `x_effect_contract` and replays 4 balanced adversarial probes (`read`/`write`/`abstain`).
+3. **Description-Only Remediation** (`/api/remediate-description`): Rewrites ambiguous tool/parameter descriptions while preserving the exact `inputSchema`, verified against separate holdout probes.
+4. **BazaarAI Shopping Assistant Routing** (`toolclash-shop` `/api/chat`): Routes natural-language shopping queries against the V1 caller manifest so judges can observe V2 drift and V3 remediation live.
+
+### How `x_effect_contract` Works in Production
+- **Authored once, versioned with your tools:** Like OpenAPI or Pact consumer-driven contracts, teams declare a compact `x_effect_contract` mapping (`discriminator`, `READ`/`WRITE` effects, `operation`) alongside each tool manifest and evolve it in PRs.
+- **Never leaked to the model:** Stripped before every Gemini call so tool-calling behavior reflects production routing.
+- **Optional for onboarding:** Custom Manifest Audit works without `x_effect_contract` via deterministic schema diff + blind Gemini semantic-drift analysis + 4-probe replay, withholding formal effect certification (`UNVERIFIED`) until a contract is provided.
 
 ---
 
@@ -59,41 +106,41 @@ Open **http://127.0.0.1:8080** (interactive OpenAPI docs at **http://127.0.0.1:8
 
 | Domain Preset | Baseline / Drift / Control Files | Hazard Demonstrated |
 | --- | --- | --- |
+| **BazaarAI Shopping Sandbox** (live interactive app) | `shop/contracts.py` (`V1` / synthetic `V2` / `V3`) | `manage_cart`: `action_code="0"` `preview_price` vs `"1"` `add_to_cart` (`SKU-101`–`SKU-106`) |
 | **E-commerce** (16 multilingual cases: EN, TE, HI, TE-EN) | `data/manifests/{A,B,C}.json` | `manage_order`: `action_code="0"` fee quote vs `"1"` irreversible cancellation |
 | **SMS** (standalone check included) | `examples/sms/{A-baseline,B-drift,C-compatible}.json` | `customer_sms`: `mode="preview"` vs `"send"` on `TEST-428` |
 | **Banking** (synthetic) | `examples/domains/banking-{A,B,C}.json` | `wire_transfer`: `stage="0"` fee preview vs `"1"` execute transfer on `TXN-904` |
 | **Cloud Infra** (synthetic) | `examples/domains/cloud-{A,B,C}.json` | `terraform_deployment`: `run_code="0"` plan diff vs `"1"` live deploy on `prod-payments` |
 
-Run the standalone SMS regression script directly:
-```bash
-.\.venv\Scripts\python.exe examples/sms/check_sms.py
-```
-
 ---
 
 ## Architecture & Module Map
 
-| File | Responsibility |
+| File / Directory | Responsibility |
 | --- | --- |
 | `schemas.py` | Pydantic v2 contracts, canonical `ToolSpec` IR (MCP/OpenAI/Gemini), Draft 2020-12 & local `$ref` safety guards, `normalize_effect_contract`, `to_gemini_function_tools` (strips `x_effect_contract`) |
 | `evaluator.py` | Pure neuro-symbolic engine: `evaluate_cell` (multi-call worst-first), `compute_proof`, `check_manifest_compatibility`, `compute_manifest_diff`, `decide_run`, `build_export_bundle`, `build_regression_pack` |
-| `drift_auditor.py` | Custom manifest auditor: deterministic findings, Gemini advisory semantic scan, 4-probe dual-catalog replay against independent labels, domain-specific migration candidates |
-| `gemini_client.py` | Async Gemini 4 Interactions API client (`store=False`, `thinking_level` clamping, per-event-loop `Semaphore(4)`, strict `status`/`steps` parsing, zero secret leakage) |
-| `main.py` | Thin FastAPI gateway, strict CSP headers, per-IP sliding-window rate limiter, per-instance daily call budget (BYOK bypass), and static bundle mount |
-| `cli/toolclash_gate.py` | Headless CI/CD CLI (`--pair`, `--manifest-a`/`--manifest-b`, `--git-diff <base> <head>`, JSON/Markdown/SARIF outputs) |
-| `web/` & `bundle.py` | Vanilla HTML/CSS/JS frontend (`bundle.py --check` enforces byte-for-byte sync with `static/`), strict CSP, single-proposal SVG split + `180ms` reversible pinning barrier, `@media (prefers-reduced-motion: reduce)` |
+| `drift_auditor.py` | Custom manifest auditor: deterministic findings, blind Gemini semantic scan, 4-probe dual-catalog replay against independent labels, domain-specific migration candidates |
+| `gemini_client.py` | Async Gemini 4 Interactions API v1 client (`gemini-helium`, `store=False`, `thinking_level` clamping, per-event-loop `Semaphore(4)`, strict `status`/`steps` parsing, zero secret leakage) |
+| `trace_store.py` | Shared Firestore / in-memory persistence: `SharedTraceStore` (`toolclash_handoff_traces`, 30-min TTL, 128-bit opaque `trace_id`) and `SessionCartStore` (`toolclash_shop_sessions`, 2-hr TTL, `bazaar_sid`) |
+| `main.py` | Thin FastAPI gateway for `toolclash`, strict CSP headers, per-IP sliding-window rate limiter, per-instance daily call budget (BYOK bypass), opaque trace hydration, and static bundle mount |
+| `shop/` (`toolclash-shop`) | Isolated BazaarAI Shopping Assistant service (`shop/app.py`, `shop/contracts.py`, `shop/catalog.py`, `shop/web/`, `shop/Dockerfile`) demonstrating V1 baseline, synthetic V2 canary drift, V3 Expand-and-Contract fix, and Firestore handoff |
+| `cli/toolclash_gate.py` | Headless CI/CD CLI (`--pair`, `--manifest-a`/`--manifest-b`, Unicode-safe `--git-diff -z <base> <head>`, JSON/Markdown/SARIF outputs) |
+| `web/` & `bundle.py` | Strict-CSP vanilla HTML/CSS/JS 4-tab workbench + `/static/replay.html` (`bundle.py --check` enforces byte-for-byte sync across 6 files), `?trace=` handoff hydration, `180ms` reversible pinning barrier |
 | `skills/` | Documented skills and methodologies used to build and audit ToolClash |
 
 ---
 
 ## HTTP API Endpoints
 
+### ToolClash Workbench (`toolclash`)
 | Method & Path | Purpose |
 | --- | --- |
 | `GET /api/health` (`/healthz` local alias) | Model name, `gemini_configured`, `verified_live_calls`, per-instance daily call usage/cap (use `/api/health` on Cloud Run because GFE reserves `/healthz`) |
 | `GET /api/bootstrap` | Built-in manifests, 16 requests, 4 domain presets, offline fixtures, backend migration candidates |
+| `GET /api/traces/{trace_id}` | Loads an opaque `toolclash.handoff.v1` trace persisted by `toolclash-shop` (30-min Firestore TTL; zero raw payload in URLs, zero API keys stored) |
 | `POST /api/compare` | Live Gemini 2-call dual-catalog comparison for a built-in case (`AB`/`AC`, `any`/`validated`) |
-| `POST /api/explore` | **Bring Your Own Prompt** (EN/HI/TE/code-mixed) with independent expected intent/tool/target on built-in or arbitrary custom manifests |
+| `POST /api/explore` | Bring Your Own Prompt (EN/HI/TE/TE-EN) with independent expected intent/tool/target on built-in or custom manifests |
 | `POST /api/suite` | Live Gemini 16-case multilingual suite (`32` calls, `Semaphore(4)`) |
 | `POST /api/audit-custom` | Custom manifest static diff + optional live 4-probe semantic drift audit (up to `9` calls) |
 | `POST /api/remediate-description` | Description-only remediation preserving exact `inputSchema`, evaluated against separate holdout probes |
@@ -101,88 +148,89 @@ Run the standalone SMS regression script directly:
 | `POST /api/generate-regression` | Generates standalone compile-verified Python `unittest` script + portable JSON evidence (`0` Gemini calls) |
 | `POST /api/gate` | Authoritative release gate returning `decision`, `exit_code`, `gateway_policy`, `pr_markdown`, `sarif`, and full `ExportBundle` |
 
-## Verification Counts
-
-- **Python unit & deep regression suite:** `56/56 PASS` (`tests/test_toolclash.py` 16, `tests/test_toolclash_review.py` 10, `tests/test_sms_check.py` 3, `tests/test_platform_extensions.py` 12, `tests/test_replay_bridge.py` 2, `tests/test_deep_regressions.py` 13)
-- **JavaScript tests:** `11/11 PASS` (`tests/replay.test.cjs`) + `9/9 PASS` (`tests/app.test.cjs` against primary `web/app.js` & `static/app.js`)
-- **Strict-CSP bundle check:** `bundle.py --check` OK (6 files synced byte-for-byte between `web/` and `static/`)
-- **CLI release gate:** `AC -> exit 0`, `AB -> exit 2`, Unicode-safe `--git-diff -z`
+### BazaarAI Shopping Assistant (`toolclash-shop`)
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /api/health` | Service revision, `gemini_configured`, `trace_backend`, and configured `toolclash_url` |
+| `GET /api/state` | Current session cart, catalog (`SKU-101`–`SKU-106`), active handler version (`V1`/`V2`/`V3`), and `toolclashUrl` |
+| `POST /api/version` | Switches active synthetic handler (`V1` baseline, `V2` drifted canary, or `V3` verified fix) for the session |
+| `POST /api/chat` | Sends a shopping prompt to blind live Gemini against V1 caller schema, executes selected handler, and returns cart delta + full telemetry |
+| `POST /api/cart/update` & `POST /api/reset` | Manual cart adjustments or full session cart/version reset |
+| `POST /api/handoff` | Persists a validated `HandoffTracePayload` to Firestore under a 128-bit opaque `trace_id` and returns `${TOOLCLASH_URL}/?trace=<trace_id>` |
 
 ---
 
-## CI/CD Release Gate & GitHub Actions
+## Setup & Run Instructions (Local)
 
-```bash
-# Built-in controls
-.\.venv\Scripts\python.exe cli/toolclash_gate.py --pair AC    # exits 0 (PASS_TESTED)
-.\.venv\Scripts\python.exe cli/toolclash_gate.py --pair AB    # exits 2 (HOLD canary)
+```powershell
+# 1. Create virtual environment & install dependencies
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt   # Linux/macOS: .venv/bin/python
 
-# Real PR manifest diff (handles Added, Modified, Renamed, Deleted)
-.\.venv\Scripts\python.exe cli/toolclash_gate.py \
-  --git-diff <base_sha> <head_sha> \
-  --manifest-glob "data/manifests/*.json" \
-  --format markdown \
-  --sarif-out toolclash-pr.sarif
+# 2. Configure local environment (optional — offline checks & static gates work without a key)
+Copy-Item .env.example .env
+# Edit .env and set GEMINI_API_KEY=... and GEMINI_MODEL=gemini-helium
+
+# 3. Run full verification suite
+.\.venv\Scripts\python.exe bundle.py --check
+node --check web/app.js
+node --check static/replay.js
+node --check shop/web/app.js
+node --test tests/replay.test.cjs tests/app.test.cjs
+.\.venv\Scripts\python.exe examples/sms/check_sms.py
+.\.venv\Scripts\python.exe cli/toolclash_gate.py --pair AC   # exit 0
+.\.venv\Scripts\python.exe cli/toolclash_gate.py --pair AB   # exit 2
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+# 4. Run ToolClash Workbench locally (http://127.0.0.1:8080, OpenAPI at /docs)
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8080
+
+# 5. (Optional, in a second terminal) Run BazaarAI Shopping Assistant locally (http://127.0.0.1:8081)
+$env:TOOLCLASH_URL = "http://127.0.0.1:8080"
+.\.venv\Scripts\python.exe -m uvicorn shop.app:app --host 127.0.0.1 --port 8081
 ```
 
-See [`.github/workflows/toolclash-gate.yml`](.github/workflows/toolclash-gate.yml) — runs with `permissions: contents: read`, `fetch-depth: 0`, verifies `bundle.py --check`, `node --check web/app.js`, all offline unit tests, explicit `AC=0` / `AB=2` control assertions, and real `--git-diff` gating on PR manifests.
+---
+
+## Automated Verification Counts
+
+- **Python `unittest` suite:** **`60/60 PASS`** (`test_toolclash.py` 16, `test_toolclash_review.py` 10, `test_sms_check.py` 3, `test_platform_extensions.py` 12, `test_replay_bridge.py` 2, `test_deep_regressions.py` 13, `test_shop_and_handoff.py` 4)
+- **Node JavaScript tests:** **`20/20 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 9) plus `node --check` passing on `web/app.js`, `static/replay.js`, and `shop/web/app.js`
+- **Standalone SMS reference check:** **`3/3 PASS`** (`examples/sms/check_sms.py`)
+- **CLI release gate:** `AC -> exit 0` (`PASS_TESTED`), `AB -> exit 2` (`HOLD`), Unicode-safe `--git-diff -z`
+- **Strict-CSP bundle sync:** `bundle.py --check` **OK (6 files)** synced byte-for-byte between `web/` and `static/`
 
 ---
 
-## Container & Cloud Run Deployment (Hardened for `asia-south1`)
+## CI/CD Release Gate & Cloud Run Deployment (`asia-south1`)
 
-The repo ships a non-root `Dockerfile` and `.dockerignore` (excluding `.env`, `.venv`, and local scratch files). When deploying to your own authorized GCP project:
+See [`.github/workflows/toolclash-gate.yml`](.github/workflows/toolclash-gate.yml) for the GitHub Actions workflow (`permissions: contents: read`, `fetch-depth: 0`, `AC=0` / `AB=2` controls, and PR `--git-diff` SARIF/Markdown gating).
 
-```bash
-# Deploy hardened service in asia-south1 (cost-safe for $5 credits + Secret Manager)
-gcloud run deploy toolclash \
-  --project toolclash \
-  --region asia-south1 \
-  --source . \
-  --allow-unauthenticated \
-  --min-instances=0 \
-  --max-instances=2 \
-  --concurrency=20 \
-  --memory=512Mi \
-  --cpu=1 \
-  --timeout=180 \
-  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250,RATE_LIMIT_COMPARE=30,RATE_LIMIT_SUITE=10,RATE_LIMIT_AUDIT=10,RATE_LIMIT_GATE=20" \
-  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
+Both `Dockerfile` (`toolclash`) and `shop/Dockerfile` (`toolclash-shop`) run non-root containers in `asia-south1` with `GEMINI_API_KEY` injected via Secret Manager (`min-instances=0`, `max-instances=2`, `--allow-unauthenticated`). Safe traffic promotion and instant rollback:
 
-# Optional zero-traffic tagged canary rollout before promoting
-gcloud run deploy toolclash \
-  --project toolclash \
-  --region asia-south1 \
-  --source . \
-  --no-traffic \
-  --tag candidate \
-  --min-instances=0 \
-  --max-instances=2 \
-  --concurrency=20 \
-  --memory=512Mi \
-  --cpu=1 \
-  --timeout=180 \
-  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250,RATE_LIMIT_COMPARE=30,RATE_LIMIT_SUITE=10,RATE_LIMIT_AUDIT=10,RATE_LIMIT_GATE=20" \
-  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
+```powershell
+# Promote a verified revision to 100% while preserving the rollback revision
+gcloud run services update-traffic toolclash `
+  --to-revisions=toolclash-00006-gik=100 `
+  --project toolclash --region asia-south1
 
-# Smoke test the candidate revision URL (use /api/health — Cloud Run GFE reserves /healthz)
-curl -fsS https://<CANDIDATE_HOST>/api/health
+# Update toolclash-shop env var without overwriting Secret Manager bindings
+gcloud run services update toolclash-shop `
+  --update-env-vars="TOOLCLASH_URL=https://toolclash-qloa43tc7a-el.a.run.app" `
+  --project toolclash --region asia-south1
 
-# Promote only after passing checks
-gcloud run services update-traffic toolclash --to-tags candidate=100 --project toolclash --region asia-south1
-
-# Instant rollback to previous revision
-gcloud run services update-traffic toolclash --to-revisions <PREVIOUS_REVISION>=100 --project toolclash --region asia-south1
+# Instant rollback to preserved revisions if needed
+gcloud run services update-traffic toolclash --to-revisions=toolclash-00002-llz=100 --project toolclash --region asia-south1
+gcloud run services update-traffic toolclash-shop --to-revisions=toolclash-shop-00002-cdp=100 --project toolclash --region asia-south1
 ```
 
-Configurable per-IP rate limits (defaults tuned for shared office Wi-Fi NAT behind Cloud Run):
-`RATE_LIMIT_COMPARE=30`, `RATE_LIMIT_SUITE=10`, `RATE_LIMIT_AUDIT=10`, `RATE_LIMIT_GATE=20` (requests/min/IP). `DAILY_CALL_CAP=250` per instance (`500` total across `--max-instances=2`) acts as the real quota guardrail and is bypassed when callers supply `X-Gemini-Api-Key`.
-
 ---
 
-## Known Verification Limits (Honest Disclosure)
+## Limitations & Honest Engineering Disclosures
 
-- **Declared contracts vs. hidden server code**: ToolClash proves compatibility and disjointness strictly over JSON Schema Draft 2020-12 and declared `x_effect_contract` metadata. Without a valid `x_effect_contract`, ToolClash reports `UNVERIFIED` / `live_routing_untrusted_semantics` rather than guessing backend behavior.
-- **Per-instance call budget & proxy headers**: `DailyCallBudget` and `SlidingWindowRateLimiter` live in process memory (`budget_scope: "per_instance_memory"`). Set `TRUST_PROXY_HEADERS=1` only behind a trusted reverse proxy (Cloud Run enables rightmost `X-Forwarded-For` parsing automatically via `K_SERVICE`). On multi-instance Cloud Run deployments, enforce shared quotas at Cloud Armor / API Gateway.
-- **Hosted CI & Cloud Run**: Verify `.github/workflows/toolclash-gate.yml` on an actual GitHub PR and deploy Cloud Run only to an authorized project using Secret Manager. No external SMS, banking, cloud, or order-cancellation handlers are ever executed.
-- **Deterministic vs. stochastic model calls**: Authored fixture mode (`0 ms / 0 tokens`) is strictly isolated from live Gemini calls and never fills missing live rows.
+- **Synthetic demo handler vs. real merchant backends:** BazaarAI's `V2 · Drifted Canary` is a deliberately incompatible synthetic handler built to demonstrate silent contract drift safely without touching real payments, orders, or third-party merchant APIs.
+- **Pre-release semantic contract auditing vs. runtime authorization:** ToolClash proves compatibility strictly over JSON Schema Draft 2020-12 and declared `x_effect_contract` metadata (reporting `UNVERIFIED` when contracts are omitted). It complements—and does not replace—runtime authorization, IAM policies, least-privilege tokens, or server-side confirmation checks.
+- **LLM tool-call non-determinism:** Model routing across open-ended prompts is stochastic; ToolClash deliberately pairs live Gemini replays with deterministic neuro-symbolic gating over `x_effect_contract` and keeps offline fixture mode (`0 ms / 0 tokens`) strictly isolated from live runs.
+- **Per-instance memory rate limits & daily call caps:** `DailyCallBudget` (`250`/instance on `toolclash`, `200`/instance on `toolclash-shop`, bypassed via `X-Gemini-Api-Key`) and per-IP sliding-window limiters reside in process memory rather than a distributed quota store. Multi-replica deployments should enforce global quotas at Cloud Armor or API Gateway.
+- **30-minute Firestore TTL for opaque handoff traces:** Handoff links (`/?trace=<id>`) expire after 30 minutes (`SessionCartStore` carts expire after 2 hours) to bound storage and avoid stale evidence links.
+- **Single-region Cloud Run deployment:** Both services currently run in `asia-south1` (`min-instances=0`, `max-instances=2`), so cold starts after idle periods add brief initial latency and there is no multi-region active-active failover.
