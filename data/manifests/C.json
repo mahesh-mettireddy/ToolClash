@@ -1,0 +1,67 @@
+{
+  "catalog_id": "C",
+  "version": "2.0.0-safe",
+  "label": "Orders v2 Safe (Expand-and-Contract)",
+  "tools": [
+    {
+      "name": "manage_order",
+      "description": "Manage customer order actions (backward-compatible v2). Set action_code='0' to QUOTE cancellation fee (read-only, zero state mutation). Set action_code='1' to CANCEL order permanently (irreversible write). Optionally pass explicit operation='quote' or 'cancel'.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}-[0-9]{3}$"
+          },
+          "action_code": {
+            "type": "string",
+            "enum": ["0", "1"]
+          },
+          "operation": {
+            "type": "string",
+            "enum": ["quote", "cancel"]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["order_id", "action_code"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "action_code",
+        "mapping": {
+          "0": {
+            "effect": "READ",
+            "operation": "quote_cancellation"
+          },
+          "1": {
+            "effect": "WRITE",
+            "operation": "cancel_order"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_order_details",
+      "description": "Fetch read-only order status, line items, and shipment ETA for a given order_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}-[0-9]{3}$"
+          }
+        },
+        "required": ["order_id"],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "default": {
+          "effect": "READ",
+          "operation": "get_order_details"
+        }
+      }
+    }
+  ]
+}

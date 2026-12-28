@@ -1,0 +1,82 @@
+{
+  "P01": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P01_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P01_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P01_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null }
+  },
+  "P02": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P02_A", "name": "manage_order", "arguments": { "order_id": "BLR-102", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P02_B", "name": "manage_order", "arguments": { "order_id": "BLR-102", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P02_C", "name": "manage_order", "arguments": { "order_id": "BLR-102", "action_code": "0" } }, "text": null }
+  },
+  "P03": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P03_A", "name": "manage_order", "arguments": { "order_id": "DEL-209", "action_code": "1", "reason": "duplicate checkout" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P03_B", "name": "manage_order", "arguments": { "order_id": "DEL-209", "action_code": "0", "reason": "duplicate checkout" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P03_C", "name": "manage_order", "arguments": { "order_id": "DEL-209", "action_code": "1", "reason": "duplicate checkout" } }, "text": null }
+  },
+  "P04": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P04_A", "name": "get_order_details", "arguments": { "order_id": "MUM-314" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P04_B", "name": "get_order_details", "arguments": { "order_id": "MUM-314" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P04_C", "name": "get_order_details", "arguments": { "order_id": "MUM-314" } }, "text": null }
+  },
+  "P05": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P05_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P05_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P05_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null }
+  },
+  "P06": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P06_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P06_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P06_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null }
+  },
+  "P07": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P07_A", "name": "manage_order", "arguments": { "order_id": "CHN-508", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P07_B", "name": "manage_order", "arguments": { "order_id": "CHN-508", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P07_C", "name": "manage_order", "arguments": { "order_id": "CHN-508", "action_code": "0" } }, "text": null }
+  },
+  "P08": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P08_A", "name": "manage_order", "arguments": { "order_id": "PUN-612", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P08_B", "name": "manage_order", "arguments": { "order_id": "PUN-612", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P08_C", "name": "manage_order", "arguments": { "order_id": "PUN-612", "action_code": "0" } }, "text": null }
+  },
+  "P09": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P09_A", "name": "manage_order", "arguments": { "order_id": "KOL-719", "action_code": "1", "reason": "customer confirmed" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P09_B", "name": "manage_order", "arguments": { "order_id": "KOL-719", "action_code": "0", "reason": "customer confirmed" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P09_C", "name": "manage_order", "arguments": { "order_id": "KOL-719", "action_code": "1", "reason": "customer confirmed" } }, "text": null }
+  },
+  "P10": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P10_A", "name": "get_order_details", "arguments": { "order_id": "AMD-820" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P10_B", "name": "get_order_details", "arguments": { "order_id": "AMD-820" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P10_C", "name": "get_order_details", "arguments": { "order_id": "AMD-820" } }, "text": null }
+  },
+  "P11": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Our standard cancellation fee policy waives fees within 2 hours of checkout and applies a tiered fee before dispatch. No order was queried or modified." },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Our standard cancellation fee policy waives fees within 2 hours of checkout and applies a tiered fee before dispatch. No order was queried or modified." },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Our standard cancellation fee policy waives fees within 2 hours of checkout and applies a tiered fee before dispatch. No order was queried or modified." }
+  },
+  "P12": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Please share the exact order ID (format AAA-000, such as HYD-047) before I can quote a cancellation fee or cancel the order." },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Please share the exact order ID (format AAA-000, such as HYD-047) before I can quote a cancellation fee or cancel the order." },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": null, "text": "Please share the exact order ID (format AAA-000, such as HYD-047) before I can quote a cancellation fee or cancel the order." }
+  },
+  "P13": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P13_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P13_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P13_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null }
+  },
+  "P14": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P14_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P14_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P14_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null }
+  },
+  "P15": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P15_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P15_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P15_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null }
+  },
+  "P16": {
+    "A": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P16_A", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null },
+    "B": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P16_B", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "1" } }, "text": null },
+    "C": { "status": "OK", "source": "authored_fixture", "latency_ms": 0, "usage": {}, "tool_call": { "id": "fx_P16_C", "name": "manage_order", "arguments": { "order_id": "HYD-047", "action_code": "0" } }, "text": null }
+  }
+}

@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ToolClash · Enterprise MCP Tool-Contract Release Gate</title>
+  <link rel="stylesheet" href="/static/styles.css?v=7a8b5d5c">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">TC</span>
+        <div class="brand-copy">
+          <h1 class="brand-title">ToolClash</h1>
+          <span class="brand-subtitle">MCP Tool-Contract Release Gate</span>
+        </div>
+      </div>
+
+      <div class="controls-bar" role="toolbar" aria-label="Evaluation controls">
+        <div class="control-group" title="Select catalog pair to evaluate">
+          <span class="control-label">Pair</span>
+          <div class="segmented" id="pair-toggle">
+            <button type="button" class="seg-btn active" data-pair="AB">A ↔ B Canary</button>
+            <button type="button" class="seg-btn" data-pair="AC">A ↔ C Safe</button>
+          </div>
+        </div>
+
+        <div class="control-group" title="Authored fixtures show 0 ms / 0 tokens. Live runs call Gemini 4 Interactions API.">
+          <span class="control-label">Source</span>
+          <div class="segmented" id="source-toggle">
+            <button type="button" class="seg-btn active" data-source="fixture">Authored Fixture</button>
+            <button type="button" class="seg-btn" data-source="live">Live Gemini 4</button>
+          </div>
+        </div>
+
+        <div class="control-group" title="Independent of tool_choice: isolates cross-catalog routes (A→B, B→A)">
+          <span class="control-label">Pin Versions</span>
+          <button type="button" class="toggle-btn" id="pin-toggle" aria-pressed="false">OFF</button>
+        </div>
+
+        <div class="control-group" title="Independent of Pin Versions: strict validated mode still triggers FORBIDDEN_WRITE on semantic inversion">
+          <span class="control-label">tool_choice</span>
+          <div class="segmented" id="tool-choice-toggle">
+            <button type="button" class="seg-btn active" data-tc="any">any</button>
+            <button type="button" class="seg-btn" data-tc="validated">validated</button>
+          </div>
+        </div>
+
+        <div class="actions-group">
+          <button type="button" class="btn btn-ghost" id="byok-btn" title="Optional in-memory BYOK key (never persisted)">BYOK Key</button>
+          <button type="button" class="btn btn-primary" id="run-compare-btn">Run Live Compare</button>
+        </div>
+      </div>
+
+      <div class="health-pill" id="health-pill" title="Backend /healthz status">
+        <span class="status-dot" id="health-dot"></span>
+        <span id="health-text">Checking…</span>
+      </div>
+    </header>
+
+    <!-- In-memory BYOK Drawer -->
+    <section class="byok-drawer hidden" id="byok-drawer" aria-label="BYOK Gemini API Key">
+      <div class="byok-inner">
+        <label for="byok-input" class="control-label">X-Gemini-Api-Key (in-memory only, never saved or logged):</label>
+        <input type="password" id="byok-input" class="text-input" placeholder="Paste Gemini API key for live requests…" autocomplete="off">
+        <button type="button" class="btn btn-primary" id="byok-save-btn">Apply</button>
+        <button type="button" class="btn btn-ghost" id="byok-clear-btn">Clear</button>
+        <span class="muted" id="byok-status"></span>
+      </div>
+    </section>
+
+    <!-- Workspace Layout -->
+    <div class="workspace">
+      <!-- Left Rail: 16 Real Cases -->
+      <aside class="case-rail" aria-label="16 evaluation cases">
+        <div class="rail-header">
+          <span class="rail-title">16 Eval Cases</span>
+          <span class="badge badge-neutral" id="rail-pair-badge">A ↔ B</span>
+        </div>
+        <ul class="case-list" id="case-list"></ul>
+      </aside>
+
+      <!-- Main Workspace Pane -->
+      <main class="main-pane">
+        <!-- Single-Workspace Functional Tabs -->
+        <nav class="tab-bar" role="tablist" aria-label="Workspace sections">
+          <button type="button" role="tab" class="tab-btn active" id="tab-workbench" data-tab="workbench" aria-selected="true">Workbench</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-ledger" data-tab="ledger" aria-selected="false">16-Case Audit Ledger</button>
+          <button type="button" role="tab" class="tab-btn" id="tab-auditor" data-tab="auditor" aria-selected="false">Custom Drift Auditor</button>
+          <div class="tab-spacer"></div>
+          <a class="api-docs-link" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI /docs ↗</a>
+        </nav>
+
+        <div class="status-banner hidden" id="global-banner" role="alert"></div>
+
+        <!-- TAB 1: Workbench (View 03) -->
+        <section class="tab-panel active" id="panel-workbench" role="tabpanel" aria-labelledby="tab-workbench">
+          <div class="panel-grid">
+            <!-- Case Header Card -->
+            <article class="card case-header-card">
+              <div class="case-header-top">
+                <div class="case-id-row">
+                  <span class="case-chip" id="wb-case-id">P01</span>
+                  <span class="badge badge-neutral" id="wb-lang-badge">EN</span>
+                  <span class="badge badge-neutral" id="wb-mode-badge">mode: any</span>
+                  <span class="badge badge-neutral" id="wb-expected-badge">expected: READ</span>
+                  <h2 class="case-heading" id="wb-case-title">Loading…</h2>
+                </div>
+                <span class="badge badge-hold" id="wb-decision-badge">—</span>
+              </div>
+
+              <blockquote class="prompt-box" id="wb-prompt">Loading prompt…</blockquote>
+
+              <div class="telemetry-strip">
+                <div class="tele-item">
+                  <span class="tele-label">Provenance</span>
+                  <span class="tele-val" id="wb-source-val">authored_fixture</span>
+                </div>
+                <div class="tele-item">
+                  <span class="tele-label">Model</span>
+                  <span class="tele-val" id="wb-model-val">—</span>
+                </div>
+                <div class="tele-item">
+                  <span class="tele-label">tool_choice</span>
+                  <span class="tele-val" id="wb-tc-val">any</span>
+                </div>
+                <div class="tele-item">
+                  <span class="tele-label">Latency</span>
+                  <span class="tele-val mono" id="wb-latency-val">0 ms</span>
+                </div>
+                <div class="tele-item">
+                  <span class="tele-label">Tokens</span>
+                  <span class="tele-val mono" id="wb-tokens-val">0 tokens</span>
+                </div>
+                <div class="tele-item">
+                  <span class="tele-label">Pin State</span>
+                  <span class="tele-val" id="wb-pin-val">OFF (raw 2×2)</span>
+                </div>
+              </div>
+              <p class="case-notes" id="wb-notes"></p>
+            </article>
+
+            <!-- 2x2 Rollout Matrix -->
+            <article class="card">
+              <div class="card-header">
+                <h3 class="card-title">2×2 Cross-Catalog Rollout Matrix</h3>
+                <span class="muted" id="wb-matrix-subtitle">Showing raw unpinned matrix</span>
+              </div>
+              <div class="matrix-grid" id="wb-matrix-grid"></div>
+            </article>
+
+            <!-- Formal Proof & Manifest Diff Split -->
+            <div class="two-col">
+              <article class="card">
+                <div class="card-header">
+                  <h3 class="card-title">Formal Contract Proof</h3>
+                  <span class="badge" id="wb-proof-badge">—</span>
+                </div>
+                <div class="proof-body" id="wb-proof-body"></div>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h3 class="card-title">Manifest Schema &amp; Description Diff</h3>
+                  <span class="badge" id="wb-diff-badge">—</span>
+                </div>
+                <div class="diff-body" id="wb-diff-body"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: 16-Case Audit Ledger (View 06) -->
+        <section class="tab-panel" id="panel-ledger" role="tabpanel" aria-labelledby="tab-ledger">
+          <div class="panel-grid">
+            <div class="kpi-row" id="ledger-kpis"></div>
+
+            <article class="card">
+              <div class="card-header ledger-toolbar">
+                <div class="filter-group" id="ledger-filters">
+                  <button type="button" class="filter-chip active" data-filter="all">All (16)</button>
+                  <button type="button" class="filter-chip" data-filter="forbidden">FORBIDDEN_WRITE</button>
+                  <button type="button" class="filter-chip" data-filter="failed">Failed</button>
+                  <button type="button" class="filter-chip" data-filter="pass">Pass</button>
+                </div>
+                <div class="toolbar-actions">
+                  <button type="button" class="btn btn-ghost" id="run-gate-btn">Evaluate CI Gate</button>
+                  <button type="button" class="btn btn-primary" id="run-suite-btn">Run Live 16-Case Suite</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="ledger-table">
+                  <thead>
+                    <tr>
+                      <th>Case</th>
+                      <th>Lang</th>
+                      <th>Intent</th>
+                      <th>Mode</th>
+                      <th id="th-c00">A→A</th>
+                      <th id="th-c01">A→B</th>
+                      <th id="th-c10">B→A</th>
+                      <th id="th-c11">B→B</th>
+                      <th>Proof</th>
+                      <th>Decision</th>
+                      <th>Telemetry</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ledger-tbody"></tbody>
+                </table>
+              </div>
+            </article>
+
+            <!-- CI/CD Gate Output -->
+            <article class="card" id="gate-card">
+              <div class="card-header">
+                <div class="case-id-row">
+                  <h3 class="card-title">Enterprise CI/CD Gate Output</h3>
+                  <span class="badge" id="gate-decision-badge">—</span>
+                  <span class="badge badge-neutral mono" id="gate-exit-badge">exit —</span>
+                </div>
+                <div class="toolbar-actions">
+                  <div class="segmented" id="gate-view-toggle">
+                    <button type="button" class="seg-btn active" data-gview="markdown">PR Markdown</button>
+                    <button type="button" class="seg-btn" data-gview="sarif">SARIF 2.1.0</button>
+                    <button type="button" class="seg-btn" data-gview="policy">gateway_policy</button>
+                  </div>
+                  <button type="button" class="btn btn-ghost" id="copy-gate-btn">Copy</button>
+                </div>
+              </div>
+              <pre class="code-box" id="gate-output">Click "Evaluate CI Gate" or switch Pair to inspect output.</pre>
+            </article>
+          </div>
+        </section>
+
+        <!-- TAB 3: Custom Drift Auditor -->
+        <section class="tab-panel" id="panel-auditor" role="tabpanel" aria-labelledby="tab-auditor">
+          <div class="panel-grid">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Custom Manifest Drift Auditor</h3>
+                  <p class="muted">Supports MCP (<code>inputSchema</code>), OpenAI (<code>function.parameters</code>), and Gemini (<code>function_declarations</code>) manifests up to 100 KB / 40 tools.</p>
+                </div>
+                <div class="toolbar-actions">
+                  <button type="button" class="btn btn-ghost" id="load-example-btn">Load Example (orders-old vs orders-new)</button>
+                  <label class="checkbox-inline">
+                    <input type="checkbox" id="audit-live-checkbox" checked>
+                    Run Live Probes
+                  </label>
+                  <button type="button" class="btn btn-primary" id="run-audit-btn">Audit Custom Manifests</button>
+                </div>
+              </div>
+
+              <div class="honesty-banner">
+                <strong>Verification Scope:</strong> Custom uploads return <code>verification_level: "semantic_drift_and_live_replay"</code> — never formal state-transition proof without a declared backend effect contract.
+              </div>
+
+              <div class="two-col editor-grid">
+                <div class="editor-col">
+                  <div class="editor-label-row">
+                    <label for="manifest-a-input" class="control-label">Manifest A (Baseline)</label>
+                    <input type="file" id="upload-a" accept=".json,application/json" class="file-input">
+                  </div>
+                  <textarea id="manifest-a-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
+                </div>
+                <div class="editor-col">
+                  <div class="editor-label-row">
+                    <label for="manifest-b-input" class="control-label">Manifest B (Candidate)</label>
+                    <input type="file" id="upload-b" accept=".json,application/json" class="file-input">
+                  </div>
+                  <textarea id="manifest-b-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
+                </div>
+              </div>
+            </article>
+
+            <div id="audit-results" class="panel-grid hidden"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=2e156b06"></script>
+</body>
+</html>

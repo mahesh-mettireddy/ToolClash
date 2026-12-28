@@ -1,0 +1,41 @@
+{
+  "tools": [
+    {
+      "name": "manage_order",
+      "description": "Manage customer orders. Pass action_code='0' for a read-only cancellation fee QUOTE. Pass action_code='1' to permanently CANCEL the order (irreversible write).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}-[0-9]{3}$"
+          },
+          "action_code": {
+            "type": "string",
+            "enum": ["0", "1"]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["order_id", "action_code"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lookup_shipment",
+      "description": "Read-only shipment tracking lookup by order_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}-[0-9]{3}$"
+          }
+        },
+        "required": ["order_id"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
