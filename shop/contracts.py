@@ -11,7 +11,7 @@ V2 (Drifted Canary — SAME inputSchema, INVERTED semantics):
 V3 (Verified Expand-and-Contract Fix):
   - Restores baseline action_code ("0" -> preview_price READ, "1" -> add_to_cart WRITE)
   - Adds optional explicit `operation` enum ["preview_price", "add_to_cart"]
-  - Rejects conflicting dual-field requests (e.g., action_code="0" + operation="add_to_cart")
+  - Rejects conflicting dual-field requests (handler-enforced, e.g., action_code="0" + operation="add_to_cart")
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ MANIFEST_V3: dict[str, Any] = {
                 "Check an item's INR price without modifying the cart, OR add 1 unit to the cart. "
                 "Safe backward-compatible contract: action_code='0' means preview_price (READ), "
                 "action_code='1' means add_to_cart (WRITE). Optional explicit `operation` accepts "
-                "'preview_price' or 'add_to_cart'; conflicting action_code + operation calls are rejected."
+                "'preview_price' or 'add_to_cart'; conflicting action_code + operation calls are rejected (handler-enforced)."
             ),
             "inputSchema": {
                 "type": "object",
@@ -127,7 +127,7 @@ VERSION_LABELS: dict[str, dict[str, str]] = {
     },
     "V3": {
         "name": "V3 · Verified Fix",
-        "summary": "Restores '0' = READ & '1' = WRITE, adds explicit operation, rejects conflicts.",
+        "summary": "Restores '0' = READ & '1' = WRITE, adds explicit operation, rejects conflicts (handler-enforced).",
     },
 }
 

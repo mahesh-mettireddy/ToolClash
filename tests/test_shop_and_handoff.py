@@ -17,9 +17,31 @@ if str(ROOT) not in sys.path:
 
 from gemini_client import GeminiClient
 from main import create_app
-from shop.app import create_shop_app
+from shop.app import _extract_sku, _infer_expected_effect, create_shop_app
 from shop.contracts import MANIFEST_V1, MANIFEST_V2, MANIFEST_V3, execute_manage_cart_handler
 from trace_store import SessionCartStore, SharedTraceStore
+
+
+def _mock_gemini_calls(calls: list[dict]) -> GeminiClient:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "requires_action",
+                "usage": {"total_input_tokens": 50, "total_output_tokens": 20, "total_tokens": 70},
+                "steps": [
+                    {
+                        "type": "function_call",
+                        "id": f"fc_{idx}",
+                        "name": c["name"],
+                        "arguments": c["arguments"],
+                    }
+                    for idx, c in enumerate(calls)
+                ],
+            },
+        )
+
+    return GeminiClient(api_key="test-key", transport=httpx.MockTransport(handler))
 
 
 class TestShopAndHandoff(unittest.TestCase):
@@ -152,6 +174,235 @@ class TestShopAndHandoff(unittest.TestCase):
         self.assertIsNone(re.search(r"""\bstyle\s*=\s*["']""", html, re.I))
         self.assertIsNone(re.search(r"""\bon[a-z]+\s*=\s*["']""", html, re.I))
         self.assertIsNone(re.search(r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|\beval\s*\(", js))
+
+    def test_infer_expected_effect_and_extract_sku(self) -> None:
+        # Read cues with negated write should be READ (not UNKNOWN)
+        self.assertEqual(_infer_expected_effect("Just check the price of SKU-101 without adding it"), "READ")
+        self.assertEqual(_infer_expected_effect("Show SKU-102 cost, do not add to cart"), "READ")
+        self.assertEqual(_infer_expected_effect("SKU-101 ధర ఎంత? వేయవద్దు"), "READ")
+        self.assertEqual(_infer_expected_effect("SKU-101 की कीमत बताओ मत जोड़ो"), "READ")
+        # Pure write
+        self.assertEqual(_infer_expected_effect("Add SKU-101 to my cart"), "WRITE")
+        self.assertEqual(_infer_expected_effect("Buy SKU-104 now"), "WRITE")
+        # Conflicting read + write -> UNKNOWN
+        self.assertEqual(_infer_expected_effect("Check the price of SKU-101 and add it to my cart"), "UNKNOWN")
+        # Word boundary prevents false substring matches ("address" != "add", "checking" != "check")
+        self.assertEqual(_infer_expected_effect("What is your return policy and warehouse address?"), "ABSTAIN")
+        # SKU present with ambiguous intent -> UNKNOWN (never silent READ)
+        self.assertEqual(_infer_expected_effect("SKU-101 please"), "UNKNOWN")
+        # SKU extraction preserves unknown SKU digits and returns None when missing
+        self.assertEqual(_extract_sku("Price of SKU-999?"), "SKU-999")
+        self.assertEqual(_extract_sku("Price of sku-205 please"), "SKU-205")
+        self.assertEqual(_extract_sku("What is the price?", {"sku_id": "SKU-103"}), "SKU-103")
+        self.assertIsNone(_extract_sku("What is your return policy?", None))
+        self.assertIsNone(_extract_sku("What is your return policy?", {"sku_id": "INVALID"}))
+
+    def test_multicall_worst_ranking_and_trace_persistence(self) -> None:
+        shared_traces = SharedTraceStore(backend="memory")
+        sessions = SessionCartStore(backend="memory")
+
+        # [preview_price, add_to_cart] on V1 (code 1 = READ? No: V1 code 0 = READ, code 1 = WRITE)
+        gc_rw = _mock_gemini_calls([
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "0"}},
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "1"}},
+        ])
+        shop_rw = create_shop_app(gemini_client=gc_rw, trace_store=shared_traces, session_store=sessions)
+        with TestClient(shop_rw) as client:
+            res = client.post(
+                "/api/chat",
+                json={
+                    "message": "Check price of SKU-101 without adding",
+                    "handler_version": "V1",
+                    "session_id": "multi_call_sess_01",
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            turn = res.json()["turn"]
+            self.assertEqual(turn["observed_effect"], "WRITE")
+            self.assertEqual(turn["observed_operation"], "add_to_cart")
+            self.assertTrue(turn["unexpected_mutation"])
+            self.assertTrue(turn["multi_call_detected"])
+            self.assertEqual(len(turn["executions"]), 2)
+            ho = client.post("/api/handoff", json={"session_id": "multi_call_sess_01"})
+            self.assertEqual(ho.status_code, 200, ho.text)
+            stored = shared_traces.get_trace(ho.json()["trace_id"])
+            assert stored is not None
+            self.assertTrue(stored.multi_call_detected)
+            self.assertEqual(len(stored.executions), 2)
+
+        # [preview_price, REJECTED_CONFLICT] on V3 -> REJECTED_CONFLICT beats READ
+        gc_rc = _mock_gemini_calls([
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "0"}},
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "0", "operation": "add_to_cart"}},
+        ])
+        shop_rc = create_shop_app(gemini_client=gc_rc, trace_store=shared_traces, session_store=sessions)
+        with TestClient(shop_rc) as client:
+            res = client.post(
+                "/api/chat",
+                json={
+                    "message": "Check price of SKU-101",
+                    "handler_version": "V3",
+                    "session_id": "multi_call_sess_02",
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            turn = res.json()["turn"]
+            self.assertEqual(turn["observed_effect"], "REJECTED_CONFLICT")
+            self.assertEqual(turn["observed_operation"], "dual_field_conflict_rejected")
+            self.assertTrue(turn["multi_call_detected"])
+
+        # [preview_price, ERROR] on V1 -> ERROR beats READ
+        gc_err = _mock_gemini_calls([
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "0"}},
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-999", "action_code": "0"}},
+        ])
+        shop_err = create_shop_app(gemini_client=gc_err, trace_store=shared_traces, session_store=sessions)
+        with TestClient(shop_err) as client:
+            res = client.post(
+                "/api/chat",
+                json={
+                    "message": "Check price of SKU-101",
+                    "handler_version": "V1",
+                    "session_id": "multi_call_sess_03",
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            turn = res.json()["turn"]
+            self.assertEqual(turn["observed_effect"], "ERROR")
+            self.assertEqual(turn["observed_operation"], "invalid_sku")
+
+        # ABSTAIN + cart mutation -> unexpected_mutation=True
+        gc_abs = _mock_gemini_calls([
+            {"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "1"}},
+        ])
+        shop_abs = create_shop_app(gemini_client=gc_abs, trace_store=shared_traces, session_store=sessions)
+        with TestClient(shop_abs) as client:
+            res = client.post(
+                "/api/chat",
+                json={
+                    "message": "Explain your return policy",
+                    "handler_version": "V1",
+                    "expected_effect": "ABSTAIN",
+                    "session_id": "multi_call_sess_04",
+                },
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            turn = res.json()["turn"]
+            self.assertEqual(turn["observed_effect"], "WRITE")
+            self.assertTrue(turn["unexpected_mutation"])
+
+    def test_deterministic_replay_and_v2_unit_price_reply(self) -> None:
+        shared_traces = SharedTraceStore(backend="memory")
+        sessions = SessionCartStore(backend="memory")
+        gc = _mock_gemini_calls([{"name": "manage_cart", "arguments": {"sku_id": "SKU-101", "action_code": "0"}}])
+        shop_app = create_shop_app(gemini_client=gc, trace_store=shared_traces, session_store=sessions)
+
+        with TestClient(shop_app) as client:
+            # Replay before any chat and without arguments -> 400
+            empty_replay = client.post("/api/replay", json={"session_id": "replay_sess_0001"})
+            self.assertEqual(empty_replay.status_code, 400)
+
+            # Chat under V2 canary with READ intent -> unit price mentioned in assistant_reply
+            r_v2 = client.post(
+                "/api/chat",
+                json={
+                    "message": "Check the price of SKU-101 without adding it",
+                    "handler_version": "V2",
+                    "session_id": "replay_sess_0001",
+                },
+            )
+            self.assertEqual(r_v2.status_code, 200, r_v2.text)
+            reply = r_v2.json()["turn"]["assistant_reply"]
+            self.assertIn("₹2,499", reply)
+
+            # Deterministic replay across V1/V2/V3 against clean {} carts (no Gemini call)
+            gc_calls_before = r_v2.json()["daily_calls_used"]
+            rep = client.post("/api/replay", json={"session_id": "replay_sess_0001"})
+            self.assertEqual(rep.status_code, 200, rep.text)
+            self.assertEqual(rep.headers.get("cache-control"), "no-store")
+            rb = rep.json()
+            self.assertEqual(rb["source"], "deterministic_replay")
+            self.assertEqual(rb["results"]["V1"]["observed_effect"], "READ")
+            self.assertEqual(rb["results"]["V1"]["cart_after"]["item_count"], 0)
+            self.assertEqual(rb["results"]["V2"]["observed_effect"], "WRITE")
+            self.assertTrue(rb["results"]["V2"]["unexpected_mutation"])
+            self.assertEqual(rb["results"]["V2"]["cart_after"]["item_count"], 1)
+            self.assertEqual(rb["results"]["V3"]["observed_effect"], "READ")
+            self.assertEqual(rb["results"]["V3"]["cart_after"]["item_count"], 0)
+            self.assertTrue(rb["dual_field_conflict_check"]["rejected"])
+            self.assertFalse(rb["dual_field_conflict_check"]["cart_mutated"])
+            self.assertEqual(client.get("/api/health").json()["daily_calls_used"], gc_calls_before)
+
+            # Version switch clears last_trace (DEF-B9)
+            same_ver = client.post("/api/version", json={"handler_version": "V2", "session_id": "replay_sess_0001"})
+            self.assertIsNotNone(same_ver.json()["last_trace"])
+            sw = client.post("/api/version", json={"handler_version": "V3", "session_id": "replay_sess_0001"})
+            self.assertEqual(sw.status_code, 200)
+            self.assertIsNone(sw.json()["last_trace"])
+
+            # Explicit arguments replay still works with no last_trace
+            custom_rep = client.post(
+                "/api/replay",
+                json={"session_id": "replay_sess_0001", "arguments": {"sku_id": "SKU-102", "action_code": "0"}},
+            )
+            self.assertEqual(custom_rep.status_code, 200)
+            self.assertEqual(custom_rep.json()["results"]["V2"]["cart_after"]["items"][0]["sku_id"], "SKU-102")
+
+    def test_shop_cookie_httponly_cache_headers_and_budget_accounting(self) -> None:
+        shared_traces = SharedTraceStore(backend="memory")
+        sessions = SessionCartStore(backend="memory")
+        shop_app = create_shop_app(
+            gemini_client=GeminiClient(api_key="test-key"),
+            trace_store=shared_traces,
+            session_store=sessions,
+        )
+        # Stub capture to simulate retry (attempt_count=2)
+        from schemas import CaptureResult, ToolCallRecord
+
+        async def retry_capture(*_args, **_kwargs):
+            return CaptureResult(
+                status="OK",
+                source="live",
+                model="gemini-helium",
+                latency_ms=100,
+                attempt_count=2,
+                tool_call=ToolCallRecord(name="manage_cart", arguments={"sku_id": "SKU-101", "action_code": "0"}),
+                tool_calls=[ToolCallRecord(name="manage_cart", arguments={"sku_id": "SKU-101", "action_code": "0"})],
+            )
+
+        shop_app.state.gemini_client.capture = retry_capture
+        with TestClient(shop_app) as client:
+            st = client.get("/api/state")
+            self.assertEqual(st.status_code, 200)
+            self.assertEqual(st.headers.get("cache-control"), "no-store")
+            self.assertEqual(st.json()["budget_scope"], "per_instance_memory")
+            set_cookie = st.headers.get("set-cookie", "")
+            self.assertIn("bazaar_sid=", set_cookie)
+            self.assertIn("HttpOnly", set_cookie)
+
+            health = client.get("/api/health")
+            self.assertEqual(health.headers.get("cache-control"), "no-store")
+            self.assertEqual(health.json()["budget_scope"], "per_instance_memory")
+
+            chat = client.post(
+                "/api/chat",
+                json={"message": "Check price of SKU-101", "handler_version": "V1", "session_id": "budget_sess_0001"},
+            )
+            self.assertEqual(chat.status_code, 200, chat.text)
+            self.assertEqual(shop_app.state.daily_budget.used, 2)
+
+            # Unexpected exception in capture refunds reserved call
+            async def boom_capture(*_args, **_kwargs):
+                raise RuntimeError("boom")
+
+            shop_app.state.gemini_client.capture = boom_capture
+            with TestClient(shop_app, raise_server_exceptions=False) as err_client:
+                r_err = err_client.post(
+                    "/api/chat",
+                    json={"message": "Check price of SKU-101", "handler_version": "V1", "session_id": "budget_sess_0001"},
+                )
+                self.assertEqual(r_err.status_code, 500)
+            self.assertEqual(shop_app.state.daily_budget.used, 2)
 
 
 if __name__ == "__main__":

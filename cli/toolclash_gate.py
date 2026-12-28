@@ -49,6 +49,7 @@ def _git_show_json(ref: str, rel_path: str) -> Any:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=30,
     )
     return json.loads(proc.stdout)
 
@@ -61,11 +62,29 @@ async def _run_git_diff(
     run_live_probes: bool = False,
     tool_choice_mode: str = "any",
 ) -> dict[str, Any]:
-    proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "diff", "-z", "--name-status", "-M", base_ref, head_ref],
-        capture_output=True,
-        check=True,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "diff", "-z", "--name-status", "-M", base_ref, head_ref],
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        msg = f"git diff timed out after {exc.timeout}s."
+        return {
+            "decision": "UNVERIFIED",
+            "exit_code": 1,
+            "source": "git_diff",
+            "verification_level": "static_schema_and_contract_diff",
+            "changed_files": [],
+            "reasons": [msg],
+            "pr_markdown": f"## ToolClash PR Manifest Diff (`{base_ref[:7]}..{head_ref[:7]}`)\n\nUNVERIFIED: {msg}",
+            "sarif": {
+                "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+                "version": "2.1.0",
+                "runs": [{"tool": {"driver": {"name": "ToolClash", "rules": copy.deepcopy(SARIF_DRIVER_RULES)}}, "results": []}],
+            },
+        }
     tokens = proc.stdout.decode("utf-8", errors="strict").split("\0")
     changed_entries: list[tuple[str, str, str | None]] = []
     idx = 0
@@ -163,6 +182,8 @@ async def _run_git_diff(
                         extra_unverified_reasons=[f"Added {len(specs)} valid tool(s); zero behavioral probes executed."],
                     )
                     note = "; ".join(reasons)
+            except subprocess.TimeoutExpired as exc:
+                dec, ec, note = "UNVERIFIED", 1, f"git show timed out after {exc.timeout}s."
             except (ManifestValidationError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
                 dec, ec, note = "HOLD", 2, f"Invalid added manifest: {exc}"
                 sarif_results.append(
@@ -194,6 +215,8 @@ async def _run_git_diff(
             note = "; ".join(audit.reasons) if audit.reasons else audit.findings[0].summary
             if audit.export and audit.export.sarif.get("runs"):
                 sarif_results.extend(audit.export.sarif["runs"][0].get("results", []))
+        except subprocess.TimeoutExpired as exc:
+            dec, ec, note = "UNVERIFIED", 1, f"git show timed out after {exc.timeout}s."
         except (ManifestValidationError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
             dec, ec, note = "HOLD", 2, f"Manifest diff error: {exc}"
             sarif_results.append(
@@ -333,7 +356,7 @@ def _run_remote(args: argparse.Namespace) -> dict[str, Any]:
             resp = client.post(url, json=body, headers=headers)
             resp.raise_for_status()
             return resp.json()
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         print(json.dumps({"decision": "UNVERIFIED", "exit_code": 1, "error": str(exc)}), file=sys.stderr)
         raise SystemExit(1) from exc
 
@@ -360,9 +383,13 @@ def main(argv: list[str] | None = None) -> int:
     result = _run_remote(args) if args.url else asyncio.run(_run_local(args))
 
     if args.sarif_out and "sarif" in result:
-        Path(args.sarif_out).write_text(json.dumps(result["sarif"], indent=2), encoding="utf-8")
+        sarif_path = Path(args.sarif_out)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(json.dumps(result["sarif"], indent=2), encoding="utf-8")
     if args.markdown_out and "pr_markdown" in result:
-        Path(args.markdown_out).write_text(result["pr_markdown"], encoding="utf-8")
+        md_path = Path(args.markdown_out)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(result["pr_markdown"], encoding="utf-8")
 
     if args.format == "markdown":
         print(result.get("pr_markdown", ""))

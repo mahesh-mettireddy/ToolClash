@@ -1,20 +1,31 @@
 name: ToolClash Release Gate
 
 on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
   pull_request:
     paths:
       - "data/manifests/**"
+      - "data/inputs/**"
+      - "data/fixtures/**"
       - "schemas.py"
       - "evaluator.py"
       - "drift_auditor.py"
       - "gemini_client.py"
+      - "trace_store.py"
       - "main.py"
+      - "shop/**"
+      - "examples/**"
       - "web/**"
       - "static/**"
       - "cli/**"
       - "tests/**"
       - "bundle.py"
       - "Dockerfile"
+      - "cloudbuild.shop.yaml"
+      - ".dockerignore"
       - "requirements.txt"
       - ".github/workflows/toolclash-gate.yml"
 
@@ -43,10 +54,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Verify bundle matches source, JS syntax, and offline tests
+      - name: Verify bundle matches source, JS syntax, Node tests, SMS check, and offline tests
         run: |
           python bundle.py --check
           node --check web/app.js
+          node --check static/replay.js
+          node --check web/replay.js
+          node --check shop/web/app.js
+          node --test tests/replay.test.cjs tests/app.test.cjs
+          python examples/sms/check_sms.py
           python -m unittest discover -s tests -v
 
       - name: Assert built-in offline controls (AC=0, AB=2)
@@ -62,6 +78,7 @@ jobs:
           test "$AB_EXIT" -eq 2
 
       - name: Evaluate actual PR manifest changes (blocks on HOLD=2 or UNVERIFIED=1)
+        if: github.event_name == 'pull_request'
         run: |
           python cli/toolclash_gate.py \
             --git-diff "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
