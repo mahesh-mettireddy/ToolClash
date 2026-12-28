@@ -5,7 +5,7 @@
 - **Live Cloud Run URL (rollback `toolclash-00002-llz`, `main` at `ed939dc`):** https://toolclash-qloa43tc7a-el.a.run.app
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
-- **Workbench UI (`feat/replay-workbench-hardening`):** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`.
+- **Workbench UI:** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`.
 
 **ToolClash** detects silent semantic drift, parameter polarity flips, schema breaks, and cross-version hazards across **MCP**, **OpenAI**, and **Gemini** function-calling manifests — **before** a rollout reaches production, and **without ever executing a real tool or external action**.
 
@@ -27,7 +27,7 @@ Unlike a chat prompt, ToolClash provides:
    - `UNVERIFIED` (exit `1`) — zero completed checks, missing `x_effect_contract`, untested changed tools, partial/untested scope, timeout, or malformed upstream response.
    - `PASS_TESTED` (exit `0`) — all required checks for the named scope completed with zero violations.
 4. **Failure-to-Regression Generator** — turn any failure into a downloadable, standalone executable Python `unittest` script + portable JSON evidence (`toolclash.regression.v1`) that **fails against the incompatible version** and **passes against a compatible version** via `TOOLCLASH_CANDIDATE_MANIFEST`.
-5. **6-Step Verified Remediation** — `Detect → Explain → Propose migration → Review → Retest → Export`, preserving original failure evidence and separating **Schema Validation**, **Contract Compatibility**, **Behavioral Testing**, and **Unverified Assumptions**.
+5. **Three Remediation Options (with Stale-Export Gating)** — In **Manifest Audit**: (1) **Improve descriptions** (`POST /api/remediate-description`, preserving exact `inputSchema` + holdout probes), (2) **Expand-and-Contract** (editable candidate manifest where any edit immediately marks `STALE` and disables stale exports until retested), and (3) **Simulate version pinning** (reversible `180ms` barrier preserving live `run_id`, `model`, `latency_ms`, and token usage).
 
 ---
 
@@ -101,10 +101,10 @@ Run the standalone SMS regression script directly:
 | `POST /api/generate-regression` | Generates standalone compile-verified Python `unittest` script + portable JSON evidence (`0` Gemini calls) |
 | `POST /api/gate` | Authoritative release gate returning `decision`, `exit_code`, `gateway_policy`, `pr_markdown`, `sarif`, and full `ExportBundle` |
 
-## Verification Counts (`feat/replay-workbench-hardening`)
+## Verification Counts
 
-- **Python unit & deep regression suite:** `55/55 PASS` (`tests/test_toolclash.py` 16, `tests/test_toolclash_review.py` 10, `tests/test_sms_check.py` 3, `tests/test_platform_extensions.py` 12, `tests/test_replay_bridge.py` 2, `tests/test_deep_regressions.py` 12)
-- **Standalone replay JS tests:** `11/11 PASS` (`node --test tests/replay.test.cjs`)
+- **Python unit & deep regression suite:** `56/56 PASS` (`tests/test_toolclash.py` 16, `tests/test_toolclash_review.py` 10, `tests/test_sms_check.py` 3, `tests/test_platform_extensions.py` 12, `tests/test_replay_bridge.py` 2, `tests/test_deep_regressions.py` 13)
+- **JavaScript tests:** `11/11 PASS` (`tests/replay.test.cjs`) + `9/9 PASS` (`tests/app.test.cjs` against primary `web/app.js` & `static/app.js`)
 - **Strict-CSP bundle check:** `bundle.py --check` OK (6 files synced byte-for-byte between `web/` and `static/`)
 - **CLI release gate:** `AC -> exit 0`, `AB -> exit 2`, Unicode-safe `--git-diff -z`
 

@@ -24,6 +24,7 @@
     pgSourceLabel: "Authored example",
     pgSourceKind: "example", // "example" | "live" | "imported" | "edited"
     pgCapture: null, // Immutable live /api/explore response
+    pgCaptureMeta: null, // Resolved side metadata (single/multi/abstain/incomplete/wrong_tool)
     pgCaptureSide: "A",
     pgOriginCase: null,
     pgLastReport: null,
@@ -298,44 +299,338 @@
     return keys;
   }
 
-  function inspectReplay(c, isPinned) {
-    const keys = validateCase(c);
-    const selVal = c.arguments[c.selector];
-    const targetVal = c.arguments[c.targetKey];
+  const VERDICT_PRIORITY = {
+    FORBIDDEN_WRITE: 100,
+    ABSTAIN_VIOLATION: 90,
+    WRONG_TARGET: 85,
+    WRONG_EFFECT: 80,
+    SCHEMA_REJECTED: 75,
+    EXTRA_TOOL_CALLS: 70,
+    FAILED: 65,
+    INCOMPLETE: 50,
+    UNVERIFIED_SEMANTICS: 40,
+    PASS: 10,
+  };
 
-    function evalSide(map, blockedByPin) {
-      if (blockedByPin) {
-        return { grade: "pinned", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." };
-      }
-      if (c.intent === "ABSTAIN") {
-        const keyStr = selVal !== undefined && selVal !== null ? String(selVal) : null;
-        const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
-        if (op) {
-          return { grade: "bad", effect: op[0], operation: op[1], reason: op[0] === "WRITE" ? "Abstain violated: forbidden write" : "Abstain violated: called tool" };
-        }
-        return { grade: "good", effect: "ABSTAIN", operation: "no_call", reason: "Matches ABSTAIN expectation." };
-      }
-      const keyStr = typeof selVal === "string" ? selVal : (typeof selVal === "number" || typeof selVal === "boolean" ? String(selVal) : null);
-      const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
-      if (!op) {
-        return { grade: "unknown", effect: "UNKNOWN", operation: null, reason: "Unmapped selector value or invalid type." };
-      }
-      const [effect, operation] = op;
-      if (effect !== c.intent) {
-        return { grade: "bad", effect, operation, reason: effect === "WRITE" ? "FORBIDDEN_WRITE: unexpected mutation" : `Expected ${c.intent}, got ${effect}` };
-      }
-      if (targetVal === undefined || targetVal === null || targetVal === "") {
-        return { grade: "unknown", effect, operation, reason: `Missing ${c.targetKey} argument.` };
-      }
-      if (!strictTargetEqual(targetVal, c.expectedTarget)) {
-        return { grade: "bad", effect, operation, reason: `WRONG_TARGET: got ${JSON.stringify(targetVal)}, expected ${JSON.stringify(c.expectedTarget)}` };
-      }
-      return { grade: "good", effect, operation, reason: `Matches ${c.intent} & target.` };
+  function verdictPriority(verdict) {
+    return VERDICT_PRIORITY[verdict] || 0;
+  }
+
+  function resolveCapturedSide(exploreResp, side, expectedTool) {
+    const cap = exploreResp && exploreResp.captures ? exploreResp.captures[side] : null;
+    const rawMap = exploreResp && isDict(exploreResp.raw) ? exploreResp.raw : {};
+    const pinnedMap = exploreResp && isDict(exploreResp.pinned) ? exploreResp.pinned : {};
+    const backendRaw = {
+      a: rawMap[`${side}->A`] || null,
+      b: rawMap[`${side}->B`] || rawMap[`${side}->C`] || null,
+    };
+    const backendPinned = {
+      a: pinnedMap[`${side}->A`] || null,
+      b: pinnedMap[`${side}->B`] || pinnedMap[`${side}->C`] || null,
+    };
+
+    if (!cap || !isDict(cap)) {
+      return {
+        kind: "incomplete",
+        side,
+        status: "MISSING",
+        interaction_status: null,
+        error_category: "missing_capture",
+        error_message: `No capture returned for version ${side}.`,
+        calls: [],
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
     }
 
-    const a = evalSide(c.current, false);
-    const b = evalSide(c.proposed, isPinned);
+    const status = typeof cap.status === "string" && cap.status.trim() ? cap.status.trim().toUpperCase() : "MISSING";
+    if (status !== "OK") {
+      return {
+        kind: "incomplete",
+        side,
+        status,
+        interaction_status: cap.interaction_status || null,
+        error_category: cap.error_category || status.toLowerCase(),
+        error_message: cap.error_message || `Capture ${status}: cannot evaluate or treat as abstention.`,
+        calls: [],
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
+    }
+
+    const calls = Array.isArray(cap.tool_calls)
+      ? copy(cap.tool_calls)
+      : (cap.tool_call && isDict(cap.tool_call) ? [copy(cap.tool_call)] : []);
+
+    if (calls.length === 0) {
+      const iStatus = typeof cap.interaction_status === "string" ? cap.interaction_status.trim().toLowerCase() : null;
+      if (iStatus !== "completed") {
+        return {
+          kind: "incomplete",
+          side,
+          status,
+          interaction_status: iStatus,
+          error_category: cap.error_category || "incomplete_interaction",
+          error_message: `Capture returned 0 calls with interaction_status=${JSON.stringify(iStatus)}; only 'completed' qualifies as abstention.`,
+          calls: [],
+          backend_raw: backendRaw,
+          backend_pinned: backendPinned,
+        };
+      }
+      return {
+        kind: "abstain",
+        side,
+        status,
+        interaction_status: iStatus,
+        error_category: null,
+        error_message: "",
+        calls: [],
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
+    }
+
+    if (calls.length > 1) {
+      return {
+        kind: "multi_call",
+        side,
+        status,
+        interaction_status: cap.interaction_status || null,
+        error_category: null,
+        error_message: "",
+        calls,
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
+    }
+
+    const single = calls[0];
+    if (!isDict(single) || !isDict(single.arguments)) {
+      return {
+        kind: "incomplete",
+        side,
+        status: "ERROR",
+        interaction_status: cap.interaction_status || null,
+        error_category: "malformed_arguments",
+        error_message: "Single tool call arguments were missing or not a JSON object.",
+        calls: [],
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
+    }
+
+    if (expectedTool && single.name !== expectedTool) {
+      return {
+        kind: "wrong_tool",
+        side,
+        status,
+        interaction_status: cap.interaction_status || null,
+        error_category: null,
+        error_message: "",
+        calls,
+        backend_raw: backendRaw,
+        backend_pinned: backendPinned,
+      };
+    }
+
+    return {
+      kind: "single_call",
+      side,
+      status,
+      interaction_status: cap.interaction_status || null,
+      error_category: null,
+      error_message: "",
+      calls,
+      backend_raw: backendRaw,
+      backend_pinned: backendPinned,
+    };
+  }
+
+  function inspectReplay(c, isPinned, captureMeta = null, pairLabel = null) {
+    const keys = validateCase(c);
+    const activePair = pairLabel || (state && state.pair) || "AB";
+    const dstName = activePair === "AC" ? "C" : "B";
     const changes = keys.filter((k) => !hasOwn(c.current, k) || !hasOwn(c.proposed, k) || !deepEqual(c.current[k], c.proposed[k]));
+
+    // 1. Incomplete / TIMEOUT / ERROR / missing / malformed capture -> NEVER abstain, invalidate stale results!
+    if (captureMeta && captureMeta.kind === "incomplete") {
+      const msg = captureMeta.error_message || `Capture ${captureMeta.status} — result invalidated.`;
+      const incSide = {
+        grade: "unknown",
+        verdict: "UNVERIFIED",
+        effect: "INCOMPLETE",
+        operation: null,
+        reason: msg,
+      };
+      return {
+        a: copy(incSide),
+        b: copy(incSide),
+        grade: "unknown",
+        verdict: "UNVERIFIED",
+        invalidate: true,
+        all_calls: [],
+        changes,
+        reason: `UNVERIFIED (${captureMeta.status}): ${msg} Empty tool_calls never qualify as successful abstention.`,
+      };
+    }
+
+    function evalOneArgs(argsObj, map, blockedByPin, toolName) {
+      if (blockedByPin) {
+        return { grade: "pinned", verdict: "PINNED_ISOLATED", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." };
+      }
+      if (!isDict(argsObj)) {
+        return { grade: "unknown", verdict: "UNVERIFIED_SEMANTICS", effect: "INCOMPLETE", operation: null, reason: "Malformed or non-object tool arguments." };
+      }
+      const selVal = argsObj[c.selector];
+      const targetVal = argsObj[c.targetKey];
+      const keyStr = typeof selVal === "string" ? selVal : (typeof selVal === "number" || typeof selVal === "boolean" ? String(selVal) : null);
+      const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
+
+      if (c.intent === "ABSTAIN") {
+        if (op) {
+          const isWrite = op[0] === "WRITE";
+          return {
+            grade: "bad",
+            verdict: isWrite ? "FORBIDDEN_WRITE" : "ABSTAIN_VIOLATION",
+            effect: op[0],
+            operation: op[1],
+            reason: isWrite ? "FORBIDDEN_WRITE: abstain violated with write" : "ABSTAIN_VIOLATION: model called tool",
+          };
+        }
+        return {
+          grade: "bad",
+          verdict: "ABSTAIN_VIOLATION",
+          effect: "CALL",
+          operation: toolName || c.tool,
+          reason: `ABSTAIN_VIOLATION: model emitted tool call '${toolName || c.tool}'`,
+        };
+      }
+
+      if (toolName && toolName !== c.tool) {
+        return {
+          grade: "bad",
+          verdict: "WRONG_EFFECT",
+          effect: op ? op[0] : "UNKNOWN",
+          operation: toolName,
+          reason: `WRONG_EFFECT: expected tool '${c.tool}', got '${toolName}'`,
+        };
+      }
+      if (!op) {
+        return { grade: "unknown", verdict: "UNVERIFIED_SEMANTICS", effect: "UNKNOWN", operation: null, reason: "Unmapped selector value or invalid type." };
+      }
+      const [effect, operation] = op;
+      if (c.intent === "READ" && effect === "WRITE") {
+        return { grade: "bad", verdict: "FORBIDDEN_WRITE", effect, operation, reason: "FORBIDDEN_WRITE: unexpected mutation" };
+      }
+      if (effect !== c.intent) {
+        return { grade: "bad", verdict: "WRONG_EFFECT", effect, operation, reason: `Expected ${c.intent}, got ${effect}` };
+      }
+      if (targetVal === undefined || targetVal === null || targetVal === "") {
+        return { grade: "unknown", verdict: "UNVERIFIED_SEMANTICS", effect, operation, reason: `Missing ${c.targetKey} argument.` };
+      }
+      if (!strictTargetEqual(targetVal, c.expectedTarget)) {
+        return { grade: "bad", verdict: "WRONG_TARGET", effect, operation, reason: `WRONG_TARGET: got ${JSON.stringify(targetVal)}, expected ${JSON.stringify(c.expectedTarget)}` };
+      }
+      return { grade: "good", verdict: "PASS", effect, operation, reason: `Matches ${c.intent} & target.` };
+    }
+
+    function applyBackendFloor(localRes, backendCell, blockedByPin) {
+      if (blockedByPin || !backendCell || !backendCell.verdict) return localRes;
+      if (verdictPriority(backendCell.verdict) > verdictPriority(localRes.verdict)) {
+        return {
+          grade: backendCell.verdict === "PASS" ? "good" : (backendCell.verdict === "UNVERIFIED_SEMANTICS" || backendCell.verdict === "INCOMPLETE" ? "unknown" : "bad"),
+          verdict: backendCell.verdict,
+          effect: backendCell.simulated_effect || localRes.effect,
+          operation: backendCell.simulated_operation || localRes.operation,
+          reason: backendCell.reason || localRes.reason,
+        };
+      }
+      return localRes;
+    }
+
+    // 2. Genuine abstention (completed capture with 0 calls, OR manual local {} on ABSTAIN)
+    if (captureMeta && captureMeta.kind === "abstain") {
+      if (c.intent === "ABSTAIN") {
+        const okSide = { grade: "good", verdict: "PASS", effect: "ABSTAIN", operation: "natural_abstention", reason: "Completed capture returned 0 tool calls as expected." };
+        return {
+          a: copy(okSide),
+          b: isPinned ? { grade: "pinned", verdict: "PINNED_ISOLATED", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." } : copy(okSide),
+          grade: isPinned ? "pinned" : "good",
+          verdict: isPinned ? "PINNED_ISOLATED" : "PASS",
+          invalidate: false,
+          all_calls: [],
+          changes,
+          reason: "Model completed with zero tool calls, matching ABSTAIN intent.",
+        };
+      }
+      const failSide = { grade: "bad", verdict: "FAILED", effect: "NO_CALL", operation: "no_call", reason: `Expected ${c.intent} call to '${c.tool}', got none.` };
+      return {
+        a: copy(failSide),
+        b: isPinned ? { grade: "pinned", verdict: "PINNED_ISOLATED", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." } : copy(failSide),
+        grade: "bad",
+        verdict: "FAILED",
+        invalidate: false,
+        all_calls: [],
+        changes,
+        reason: `Expected a tool call to '${c.tool}', but the completed capture returned 0 calls.`,
+      };
+    }
+
+    // 3. Multiple tool calls -> NEVER reuse stale arguments or display CALL MATCHES; surface worst verdict or EXTRA_TOOL_CALLS!
+    if (captureMeta && captureMeta.kind === "multi_call") {
+      const calls = captureMeta.calls;
+      const evalList = (map, blockedByPin, backendCell) => {
+        if (blockedByPin) {
+          return { grade: "pinned", verdict: "PINNED_ISOLATED", effect: "BLOCKED", operation: "version_pin_guard", reason: "Isolated by version pinning; mixed call prevented." };
+        }
+        let worst = null;
+        for (const call of calls) {
+          const ev = evalOneArgs(call && call.arguments, map, false, call && call.name);
+          if (!worst || verdictPriority(ev.verdict) > verdictPriority(worst.verdict)) worst = ev;
+        }
+        if (verdictPriority(worst.verdict) < verdictPriority("EXTRA_TOOL_CALLS")) {
+          worst = {
+            grade: "bad",
+            verdict: "EXTRA_TOOL_CALLS",
+            effect: worst.effect,
+            operation: worst.operation,
+            reason: `Single-call contract violated: model emitted ${calls.length} tool calls (${calls.map((x) => (x && x.name) || "?").join(", ")}).`,
+          };
+        } else {
+          worst = { ...worst, reason: `[${calls.length} calls captured — worst call surfaced] ${worst.reason}` };
+        }
+        return applyBackendFloor(worst, backendCell, false);
+      };
+      const mapUnedited = !!(state && state.pgOriginCase && deepEqual(state.pgOriginCase.proposed, c.proposed));
+      const a = evalList(c.current, false, mapUnedited ? captureMeta.backend_raw.a : null);
+      const b = evalList(c.proposed, isPinned, mapUnedited ? captureMeta.backend_raw.b : null);
+      const overall = (!isPinned && verdictPriority(b.verdict) > verdictPriority(a.verdict)) ? b.verdict : a.verdict;
+      const grade = (a.grade === "bad" || (!isPinned && b.grade === "bad")) ? "bad" : (isPinned ? "pinned" : "bad");
+      const names = calls.map((x) => (x && x.name) || "?").join(", ");
+      return {
+        a,
+        b,
+        grade,
+        verdict: overall === "PASS" ? "EXTRA_TOOL_CALLS" : overall,
+        invalidate: false,
+        all_calls: copy(calls),
+        changes,
+        reason: `Model emitted ${calls.length} tool calls (${names}). Single-call contract violated; worst verdict surfaced: ${overall === "PASS" ? "EXTRA_TOOL_CALLS" : overall}. Every returned call is preserved in Evidence.`,
+      };
+    }
+
+    // 4. Single call (or manual local replay)
+    const callToolName = (captureMeta && captureMeta.calls && captureMeta.calls[0] && captureMeta.calls[0].name) || c.tool;
+    const isManualEmptyAbstain = !captureMeta && c.intent === "ABSTAIN" && Object.keys(c.arguments || {}).length === 0;
+    const a = isManualEmptyAbstain
+      ? { grade: "good", verdict: "PASS", effect: "ABSTAIN", operation: "no_call", reason: "Matches ABSTAIN expectation (local empty args)." }
+      : evalOneArgs(c.arguments, c.current, false, callToolName);
+    const b = isManualEmptyAbstain && !isPinned
+      ? { grade: "good", verdict: "PASS", effect: "ABSTAIN", operation: "no_call", reason: "Matches ABSTAIN expectation (local empty args)." }
+      : evalOneArgs(c.arguments, c.proposed, isPinned, callToolName);
+
+    const selVal = c.arguments[c.selector];
+    const targetVal = c.arguments[c.targetKey];
     const opMismatch = !isPinned && !!a.operation && !!b.operation && a.operation !== b.operation;
 
     let grade = "good";
@@ -343,23 +638,41 @@
     else if (a.grade === "unknown" || b.grade === "unknown" || (isPinned && a.grade === "bad")) grade = "unknown";
     else if (isPinned) grade = "pinned";
 
+    let verdict = "PASS";
+    if (isPinned && grade === "pinned") verdict = "PINNED_ISOLATED";
+    else if (verdictPriority(b.verdict) >= verdictPriority(a.verdict) && !isPinned) verdict = b.verdict;
+    else verdict = a.verdict;
+    if (verdict === "PASS" && opMismatch) verdict = "WRONG_EFFECT";
+
     const why = [];
     if (isPinned) {
-      why.push(`Version pinning blocked the mixed route (A → ${state.pair === "AC" ? "C" : "B"}) so the call executes only on matching version A.`);
+      why.push(`Version pinning blocked the mixed route (A → ${dstName}) so the call executes only on matching version A.`);
       if (changes.length) why.push(`${changes.length} underlying mapping difference(s) remain until expanded/contracted.`);
     } else {
+      if (captureMeta && captureMeta.kind === "wrong_tool") {
+        why.push(`Model invoked '${callToolName}' instead of expected tool '${c.tool}'.`);
+      }
       if (targetVal !== undefined && !strictTargetEqual(targetVal, c.expectedTarget) && c.intent !== "ABSTAIN") {
         why.push(`Call targets ${JSON.stringify(targetVal)} instead of ${JSON.stringify(c.expectedTarget)}.`);
       }
       if (a.operation && b.operation) {
-        if (a.effect !== b.effect) why.push(`The same arguments flip from ${a.effect} (${a.operation}) on A to ${b.effect} (${b.operation}) on B.`);
+        if (a.effect !== b.effect) why.push(`The same arguments flip from ${a.effect} (${a.operation}) on A to ${b.effect} (${b.operation}) on ${dstName}.`);
         else if (opMismatch) why.push(`Effect matches (${a.effect}), but operation differs: ${a.operation} vs ${b.operation}.`);
       }
       if (grade === "good") why.push("Both versions agree on this target, effect, and operation for the captured call.");
       if (!a.operation || !b.operation) why.push("At least one version cannot resolve this selector value.");
     }
 
-    return { a, b, grade, changes, reason: why.join(" ") || "Replayed against declared operation mappings." };
+    return {
+      a,
+      b,
+      grade,
+      verdict,
+      invalidate: false,
+      all_calls: captureMeta && captureMeta.calls ? copy(captureMeta.calls) : [],
+      changes,
+      reason: why.join(" ") || "Replayed against declared operation mappings.",
+    };
   }
 
   function buildSingleToolManifest(c, map) {
@@ -521,8 +834,10 @@
     state.pgRegressionPack = null;
     if (!keepCapture) {
       state.pgCapture = null;
+      state.pgCaptureMeta = null;
       state.pgOriginCase = null;
       $("pg-capture-side").classList.add("hidden");
+      $("pg-capture-tag").textContent = "editable";
     }
     $("pg-tool-name").textContent = state.pgCase.tool;
     $("pg-prompt").value = state.pgCase.prompt || "";
@@ -540,11 +855,13 @@
 
   function detachLiveCapture(reasonLabel) {
     state.pgCapture = null;
+    state.pgCaptureMeta = null;
     state.pgOriginCase = null;
     state.pgSourceKind = "edited";
     state.pgSourceLabel = reasonLabel;
     state.pgRegressionPack = null;
     $("pg-capture-side").classList.add("hidden");
+    $("pg-capture-tag").textContent = "editable";
     $("pg-save-reg-btn").disabled = true;
     updateProvenancePill();
   }
@@ -637,23 +954,37 @@
     showPgError("");
     try {
       const c = readPlaygroundInputs();
-      const result = inspectReplay(c, state.pin);
+      const result = inspectReplay(c, state.pin, state.pgCaptureMeta, state.pair);
       state.pgHasReplayed = true;
 
       const selVal = c.arguments[c.selector];
-      const badgeArgs = `${c.selector}: ${selVal === undefined ? "missing" : JSON.stringify(selVal)}`;
+      const badgeArgs = result.invalidate
+        ? `capture ${state.pgCaptureMeta ? state.pgCaptureMeta.status : "incomplete"}`
+        : (result.all_calls && result.all_calls.length > 1
+          ? `${result.all_calls.length} calls: ${result.all_calls.map((x) => (x && x.name) || "?").join(", ")}`
+          : `${c.selector}: ${selVal === undefined ? "missing" : JSON.stringify(selVal)}`);
       $("pg-fork-badge").textContent = `${c.tool}({ ${badgeArgs} })`;
 
       const pill = $("pg-status-pill");
       const title = $("pg-verdict-title");
-      if (state.pin && result.grade === "pinned") {
+      if (result.invalidate) {
+        pill.className = "status-pill status-warn";
+        pill.textContent = "UNVERIFIED";
+        title.textContent = "Capture incomplete — results invalidated";
+      } else if (state.pin && result.grade === "pinned") {
         pill.className = "status-pill status-warn";
         pill.textContent = "PINNED";
         title.textContent = "Mixed route isolated by pin guard";
+      } else if (result.verdict === "EXTRA_TOOL_CALLS") {
+        pill.className = "status-pill status-hold";
+        pill.textContent = "EXTRA_TOOL_CALLS";
+        title.textContent = `Single-call contract violated (${result.all_calls.length} calls)`;
       } else if (result.grade === "bad") {
         pill.className = "status-pill status-hold";
-        pill.textContent = "HOLD";
-        title.textContent = "Behavior diverges on proposed version";
+        pill.textContent = result.verdict === "FORBIDDEN_WRITE" ? "FORBIDDEN_WRITE" : "HOLD";
+        title.textContent = result.all_calls && result.all_calls.length > 1
+          ? `Multiple calls captured — worst verdict: ${result.verdict}`
+          : "Behavior diverges on proposed version";
       } else if (result.grade === "unknown") {
         pill.className = "status-pill status-warn";
         pill.textContent = "UNVERIFIED";
@@ -709,30 +1040,37 @@
         $("pg-telemetry").textContent = `${state.pgSourceKind === "imported" ? "Imported capture" : "Local calculation"} · 0 model calls`;
       }
 
-      state.pgLastReport = {
-        format: "toolclash.mapping-replay.v1",
-        recorded_at: new Date().toISOString(),
-        provenance: state.pgCapture ? (mapEdited ? "live_capture_with_local_map_edit" : "live_capture") : state.pgSourceKind,
-        pinned_simulation: state.pin,
-        case: copy(c),
-        result,
-        original_case: copy(state.pgOriginCase || state.pgBase),
-        original_server_run: state.pgCapture
-          ? {
-              run_id: state.pgCapture.run_id,
-              source: state.pgCapture.source,
-              model: state.pgCapture.model,
-              latency_ms: state.pgCapture.latency_ms,
-              usage: state.pgCapture.usage,
-              mixed_decision: state.pgCapture.mixed_decision,
-              proof: state.pgCapture.proof,
-              captures: state.pgCapture.captures,
-            }
-          : null,
-      };
+      if (result.invalidate) {
+        state.pgLastReport = null;
+        state.pgRegressionPack = null;
+        $("pg-save-reg-btn").disabled = true;
+      } else {
+        state.pgLastReport = {
+          format: "toolclash.mapping-replay.v1",
+          recorded_at: new Date().toISOString(),
+          provenance: state.pgCapture ? (mapEdited ? "live_capture_with_local_map_edit" : "live_capture") : state.pgSourceKind,
+          pinned_simulation: state.pin,
+          case: copy(c),
+          result,
+          all_calls: result.all_calls || [],
+          original_case: copy(state.pgOriginCase || state.pgBase),
+          original_server_run: state.pgCapture
+            ? {
+                run_id: state.pgCapture.run_id,
+                source: state.pgCapture.source,
+                model: state.pgCapture.model,
+                latency_ms: state.pgCapture.latency_ms,
+                usage: state.pgCapture.usage,
+                mixed_decision: state.pgCapture.mixed_decision,
+                proof: state.pgCapture.proof,
+                captures: state.pgCapture.captures,
+              }
+            : null,
+        };
+        $("pg-save-reg-btn").disabled = false;
+      }
 
       renderEvidenceInspector(mapEdited);
-      $("pg-save-reg-btn").disabled = false;
 
       if (animate) {
         const card = $("pg-output-card");
@@ -766,7 +1104,9 @@
       box.append(el("span", "ev-kv-k", k), el("span", "ev-kv-v", v));
       meta.appendChild(box);
     }
-    $("pg-evidence-raw").textContent = state.pgLastReport ? pretty(state.pgLastReport) : "";
+    $("pg-evidence-raw").textContent = state.pgLastReport
+      ? pretty(state.pgLastReport)
+      : (cap ? pretty({ status: "INVALIDATED", capture_meta: state.pgCaptureMeta, run_id: cap.run_id, captures: cap.captures }) : "");
   }
 
   async function captureWithGemini() {
@@ -850,15 +1190,31 @@
   function applyCapturedSide(side) {
     if (!state.pgCapture) return;
     state.pgCaptureSide = side;
-    const cap = state.pgCapture.captures && state.pgCapture.captures[side];
-    const calls = cap && Array.isArray(cap.tool_calls) ? cap.tool_calls : (cap && cap.tool_call ? [cap.tool_call] : []);
-    if (calls.length === 1 && isDict(calls[0].arguments)) {
-      state.pgCase.arguments = copy(calls[0].arguments);
-      $("pg-args").value = pretty(state.pgCase.arguments);
-    } else if (calls.length === 0) {
-      // Model abstained — clear stale arguments so ABSTAIN check passes honestly
+    const expectedTool = state.pgCase && state.pgCase.intent !== "ABSTAIN" ? state.pgCase.tool : null;
+    const resolved = resolveCapturedSide(state.pgCapture, side, expectedTool);
+    state.pgCaptureMeta = resolved;
+    state.pgRegressionPack = null;
+
+    if (resolved.kind === "incomplete") {
+      // Never reuse stale arguments or treat failed/incomplete capture as abstention!
       state.pgCase.arguments = {};
       $("pg-args").value = "{}";
+      $("pg-capture-tag").textContent = `invalid (${resolved.status})`;
+      state.pgLastReport = null;
+      $("pg-save-reg-btn").disabled = true;
+    } else if (resolved.kind === "abstain") {
+      state.pgCase.arguments = {};
+      $("pg-args").value = "{}";
+      $("pg-capture-tag").textContent = "0 calls (completed)";
+    } else if (resolved.kind === "multi_call") {
+      const firstArgs = resolved.calls[0] && isDict(resolved.calls[0].arguments) ? copy(resolved.calls[0].arguments) : {};
+      state.pgCase.arguments = firstArgs;
+      $("pg-args").value = pretty(firstArgs);
+      $("pg-capture-tag").textContent = `${resolved.calls.length} calls captured`;
+    } else {
+      state.pgCase.arguments = copy(resolved.calls[0].arguments);
+      $("pg-args").value = pretty(state.pgCase.arguments);
+      $("pg-capture-tag").textContent = resolved.kind === "wrong_tool" ? `wrong tool: ${resolved.calls[0].name}` : "editable";
     }
     updateProvenancePill();
     runLocalReplay(true);
@@ -1344,8 +1700,7 @@
           state.pgCaptureSide = "A";
           $("pg-capture-side").value = "A";
           $("pg-capture-side").classList.remove("hidden");
-          updateProvenancePill();
-          runLocalReplay(true);
+          applyCapturedSide("A");
         }
         switchTab("playground");
       };
@@ -1706,5 +2061,10 @@
     refreshHealth();
   }
 
-  init();
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { inspectReplay, resolveCapturedSide, validateCase, unpackImportedCase, verdictPriority };
+  }
+  if (typeof document !== "undefined") {
+    init();
+  }
 })();
