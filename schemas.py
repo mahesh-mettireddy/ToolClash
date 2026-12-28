@@ -23,6 +23,7 @@ CellVerdict = Literal[
     "PASS",
     "FORBIDDEN_WRITE",
     "WRONG_EFFECT",
+    "WRONG_TARGET",
     "SCHEMA_REJECTED",
     "ABSTAIN_VIOLATION",
     "FAILED",

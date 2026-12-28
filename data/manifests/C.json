@@ -1,11 +1,11 @@
 {
   "catalog_id": "C",
   "version": "2.0.0-safe",
-  "label": "Orders v2 Safe (Expand-and-Contract)",
+  "label": "Orders v2 Safe (Clearer Description, Schema-Preserved)",
   "tools": [
     {
       "name": "manage_order",
-      "description": "Manage customer order actions (backward-compatible v2). Set action_code='0' to QUOTE cancellation fee (read-only, zero state mutation). Set action_code='1' to CANCEL order permanently (irreversible write). Optionally pass explicit operation='quote' or 'cancel'.",
+      "description": "Manage customer order actions (v2 clarified contract — backward-compatible with v1). Use action_code='0' strictly for a read-only cancellation fee QUOTE (zero mutation). Use action_code='1' strictly to permanently CANCEL the order (irreversible write).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -16,10 +16,6 @@
           "action_code": {
             "type": "string",
             "enum": ["0", "1"]
-          },
-          "operation": {
-            "type": "string",
-            "enum": ["quote", "cancel"]
           },
           "reason": {
             "type": "string"

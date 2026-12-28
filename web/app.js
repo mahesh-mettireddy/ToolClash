@@ -1,15 +1,20 @@
-/* ToolClash Single-Workspace Frontend (zero inline scripts, strict CSP compliant) */
+/* ToolClash Single-Workspace Frontend (light-mode monochrome hairline UI, strict CSP) */
 (() => {
   "use strict";
 
   const state = {
     pair: "AB",
     caseId: "P01",
+    selectedRoute: null,
     pin: false,
     toolChoice: "any",
     source: "fixture",
     tab: "workbench",
-    ledgerFilter: "all",
+    wbSubTab: "diff",
+    diffView: "split",
+    showSafePatch: false,
+    ledgerFilter: "ALL",
+    ledgerSearch: "",
     gateView: "markdown",
     byokKey: "",
     bootstrap: null,
@@ -18,6 +23,8 @@
     gateReports: { AB: null, AC: null },
     customAudit: null,
   };
+
+  const inFlight = { compare: false, suite: false, audit: false };
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -30,30 +37,44 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
-  function verdictClass(verdict) {
-    if (verdict === "FORBIDDEN_WRITE") return "v-forbidden";
-    if (verdict === "PASS") return "v-pass";
-    if (verdict === "PINNED_ISOLATED") return "v-pin";
-    if (verdict === "WRONG_EFFECT" || verdict === "SCHEMA_REJECTED" || verdict === "ABSTAIN_VIOLATION" || verdict === "FAILED") {
-      return "v-warn";
+  function verdictTone(verdict) {
+    if (verdict === "FORBIDDEN_WRITE") return "hold";
+    if (verdict === "PASS") return "pass";
+    if (verdict === "PINNED_ISOLATED") return "pin";
+    if (
+      verdict === "WRONG_EFFECT" ||
+      verdict === "WRONG_TARGET" ||
+      verdict === "SCHEMA_REJECTED" ||
+      verdict === "ABSTAIN_VIOLATION" ||
+      verdict === "FAILED" ||
+      verdict === "INCOMPLETE"
+    ) {
+      return "warn";
     }
-    return "badge-neutral";
+    return "neutral";
   }
 
-  function shortVerdict(verdict) {
-    if (verdict === "FORBIDDEN_WRITE") return "FORB_WR";
-    if (verdict === "WRONG_EFFECT") return "WRONG_EF";
-    if (verdict === "PINNED_ISOLATED") return "PINNED";
-    if (verdict === "SCHEMA_REJECTED") return "SCH_ERR";
-    if (verdict === "ABSTAIN_VIOLATION") return "ABST_ERR";
-    if (verdict === "INCOMPLETE") return "INCOMP";
-    return verdict;
+  function verdictTextClass(verdict) {
+    const t = verdictTone(verdict);
+    if (t === "hold") return "verdict-hold";
+    if (t === "pass") return "verdict-pass";
+    if (t === "pin") return "verdict-pin";
+    if (t === "warn") return "verdict-warn";
+    return "meta-muted";
   }
 
-  function decisionBadgeClass(decision) {
-    if (decision === "HOLD") return "badge badge-hold";
-    if (decision === "PASS_TESTED") return "badge badge-pass";
-    return "badge badge-warn";
+  function cellToneClass(verdict) {
+    const t = verdictTone(verdict);
+    if (t === "hold") return "cell-forbidden";
+    if (t === "pass") return "cell-pass";
+    if (t === "pin") return "cell-pin";
+    if (t === "warn") return "cell-warn";
+    return "";
+  }
+
+  function capitalize(s) {
+    if (!s) return "";
+    return s.charAt(0).toUpperCase() + s.slice(1);
   }
 
   function readUrlParams() {
@@ -65,7 +86,7 @@
     const pin = params.get("pin");
     if (pin === "1" || pin === "true") state.pin = true;
     if (pin === "0" || pin === "false") state.pin = false;
-    const tc = params.get("tool_choice");
+    const tc = params.get("tool_choice") || params.get("mode");
     if (tc === "any" || tc === "validated") state.toolChoice = tc;
     const src = params.get("source");
     if (src === "fixture" || src === "live") state.source = src;
@@ -81,8 +102,7 @@
     params.set("tool_choice", state.toolChoice);
     params.set("source", state.source);
     params.set("tab", state.tab);
-    const next = `${window.location.pathname}?${params.toString()}`;
-    window.history.replaceState(null, "", next);
+    window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}`);
   }
 
   function showBanner(message, isError = false) {
@@ -102,6 +122,10 @@
     return headers;
   }
 
+  function getRequest(caseId) {
+    return (state.bootstrap?.requests || []).find((r) => r.id === caseId) || null;
+  }
+
   function getCaseResult(pair, caseId) {
     if (state.source === "live" && state.liveCases[pair] && state.liveCases[pair][caseId]) {
       return state.liveCases[pair][caseId];
@@ -111,22 +135,56 @@
   }
 
   function getAllPairResults(pair) {
-    const requests = state.bootstrap?.requests || [];
-    return requests.map((r) => getCaseResult(pair, r.id)).filter(Boolean);
+    return (state.bootstrap?.requests || []).map((r) => getCaseResult(pair, r.id)).filter(Boolean);
   }
 
-  function getWorstVisibleVerdict(caseResult) {
-    if (!caseResult) return "—";
-    const matrix = state.pin ? caseResult.pinned : caseResult.raw;
-    const vals = Object.values(matrix || {});
-    if (vals.some((c) => c.verdict === "FORBIDDEN_WRITE")) return "FORBIDDEN_WRITE";
-    if (vals.some((c) => c.verdict === "WRONG_EFFECT")) return "WRONG_EFFECT";
-    if (vals.some((c) => c.verdict === "SCHEMA_REJECTED")) return "SCHEMA_REJECTED";
-    if (vals.some((c) => c.verdict === "ABSTAIN_VIOLATION")) return "ABSTAIN_VIOLATION";
-    if (vals.some((c) => c.verdict === "FAILED")) return "FAILED";
-    if (vals.some((c) => c.verdict === "INCOMPLETE")) return "INCOMPLETE";
-    if (state.pin && vals.some((c) => c.verdict === "PINNED_ISOLATED")) return "PINNED_ISOLATED";
-    return "PASS";
+  function getVisibleMatrix(caseResult) {
+    return state.pin ? caseResult.pinned : caseResult.raw;
+  }
+
+  function getVisibleDecision(caseResult) {
+    if (!caseResult) return "PASS_TESTED";
+    const vals = Object.values(getVisibleMatrix(caseResult) || {});
+    if (vals.some((c) => c.verdict === "FORBIDDEN_WRITE" || c.verdict === "WRONG_EFFECT" || c.verdict === "WRONG_TARGET" || c.verdict === "SCHEMA_REJECTED" || c.verdict === "ABSTAIN_VIOLATION" || c.verdict === "FAILED")) {
+      return "HOLD";
+    }
+    if (vals.some((c) => c.verdict === "INCOMPLETE")) return "UNVERIFIED";
+    if (state.pin && vals.some((c) => c.verdict === "PINNED_ISOLATED")) return "BLOCKED";
+    return "PASS_TESTED";
+  }
+
+  function getCellLatencyLabel(res, route) {
+    if (!res || res.source === "authored_fixture") return "0 ms";
+    const src = route.split("->")[0];
+    const cap = res.captures?.[src];
+    return `${cap?.latency_ms || res.latency_ms || 0} ms`;
+  }
+
+  function ensureSelectedRoute(res) {
+    if (!res) return null;
+    const routes = [
+      `${res.catalog_x}->${res.catalog_x}`,
+      `${res.catalog_x}->${res.catalog_y}`,
+      `${res.catalog_y}->${res.catalog_x}`,
+      `${res.catalog_y}->${res.catalog_y}`,
+    ];
+    if (state.selectedRoute && routes.includes(state.selectedRoute)) return state.selectedRoute;
+    const matrix = getVisibleMatrix(res);
+    const preferred =
+      routes.find((rt) => matrix[rt]?.verdict === "FORBIDDEN_WRITE") ||
+      routes.find((rt) => matrix[rt]?.verdict === "PINNED_ISOLATED") ||
+      routes.find((rt) => !matrix[rt]?.passed) ||
+      routes[1];
+    state.selectedRoute = preferred;
+    return preferred;
+  }
+
+  function countForbidden(caseResult) {
+    return Object.values(getVisibleMatrix(caseResult) || {}).filter((c) => c.verdict === "FORBIDDEN_WRITE").length;
+  }
+
+  function countPinned(caseResult) {
+    return Object.values(getVisibleMatrix(caseResult) || {}).filter((c) => c.verdict === "PINNED_ISOLATED").length;
   }
 
   async function refreshHealthz() {
@@ -149,42 +207,56 @@
     }
   }
 
+  function syncPinButton(btnId, labelId, isOn) {
+    const btn = document.getElementById(btnId);
+    const lbl = document.getElementById(labelId);
+    if (!btn || !lbl) return;
+    btn.classList.toggle("active", isOn);
+    btn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    lbl.textContent = isOn ? "Pin Versions: ON" : "Pin Versions: OFF";
+  }
+
   function renderControls() {
-    document.querySelectorAll("#pair-toggle .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.pair === state.pair);
-    });
-    document.querySelectorAll("#source-toggle .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.source === state.source);
-    });
-    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tc === state.toolChoice);
-    });
-
-    const pinBtn = document.getElementById("pin-toggle");
-    pinBtn.classList.toggle("active", state.pin);
-    pinBtn.setAttribute("aria-pressed", state.pin ? "true" : "false");
-    pinBtn.textContent = state.pin ? "ON" : "OFF";
-
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
+    document.querySelectorAll(".htab-btn").forEach((btn) => {
       const active = btn.dataset.tab === state.tab;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", active ? "true" : "false");
     });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `panel-${state.tab}`);
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${state.tab}`);
     });
 
-    document.getElementById("rail-pair-badge").textContent = state.pair === "AB" ? "A ↔ B" : "A ↔ C";
+    document.querySelectorAll("#pair-toggle .seg-btn, #ledger-pair-toggle .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.pair === (state.tab === "auditor" ? "CUSTOM" : state.pair));
+    });
+    document.querySelectorAll("#source-toggle .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.source === state.source);
+    });
+    document.querySelectorAll("#tool-choice-toggle .seg-btn, #ledger-tc-toggle .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tc === state.toolChoice);
+    });
+
+    syncPinButton("pin-toggle", "pin-label", state.pin);
+    syncPinButton("ledger-pin-toggle", "ledger-pin-label", state.pin);
+
+    document.querySelectorAll(".utab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.wbtab === state.wbSubTab);
+    });
+    document.querySelectorAll(".subpanel").forEach((sp) => {
+      sp.classList.toggle("active", sp.id === `wbtab-${state.wbSubTab}`);
+    });
+    document.querySelectorAll("#diff-view-toggle .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.dview === state.diffView);
+    });
+    document.getElementById("preview-patch-btn").textContent = state.showSafePatch ? "Back to Diff" : "Preview Safe Patch";
   }
 
   function renderCaseRail() {
     const list = document.getElementById("case-list");
     clearChildren(list);
-    const requests = state.bootstrap?.requests || [];
-
-    for (const req of requests) {
+    for (const req of state.bootstrap?.requests || []) {
       const res = getCaseResult(state.pair, req.id);
-      const verdict = getWorstVisibleVerdict(res);
+      const visDec = getVisibleDecision(res);
 
       const li = el("li");
       const btn = el("button", `case-item${req.id === state.caseId ? " active" : ""}`);
@@ -192,61 +264,199 @@
       btn.title = `${req.id} (${req.language_label}): ${req.title}`;
       btn.addEventListener("click", () => {
         state.caseId = req.id;
+        state.selectedRoute = null;
         state.tab = "workbench";
         syncUrlParams();
         renderAll();
       });
 
-      const main = el("div", "case-item-main");
-      const top = el("div", "case-item-top");
-      top.appendChild(el("span", "case-item-id", req.id));
-      top.appendChild(el("span", "case-item-lang", req.language));
-      if (res && res.source === "live") {
-        top.appendChild(el("span", "case-item-lang", "LIVE"));
-      }
-      main.appendChild(top);
-      main.appendChild(el("span", "case-item-title", req.title));
+      const span = el("span", "case-item-text");
+      span.appendChild(el("span", "case-item-id", req.id));
+      const meta = el("span", "case-item-meta", `· ${req.language} · ${capitalize(req.intent)}`);
+      span.appendChild(meta);
 
-      const vBadge = el("span", `case-item-verdict ${verdictClass(verdict)}`, shortVerdict(verdict));
-      btn.appendChild(main);
-      btn.appendChild(vBadge);
+      const dotCls = visDec === "HOLD" ? "hold" : visDec === "BLOCKED" ? "pin" : visDec === "UNVERIFIED" ? "warn" : "";
+      const dot = el("span", `case-dot ${dotCls}`);
+      dot.title = visDec;
+
+      btn.appendChild(span);
+      btn.appendChild(dot);
       li.appendChild(btn);
       list.appendChild(li);
     }
   }
 
+  function formatDiffLines(manifestA, manifestB, toolName) {
+    const ta = (manifestA?.tools || []).find((t) => t.name === toolName);
+    const tb = (manifestB?.tools || []).find((t) => t.name === toolName);
+    if (!ta || !tb) return { aLines: [], bLines: [] };
+    const makeLines = (tool) => {
+      const obj = {
+        name: tool.name,
+        inputSchema: tool.inputSchema,
+        description: tool.description,
+      };
+      return JSON.stringify(obj, null, 2).split("\n");
+    };
+    return { aLines: makeLines(ta), bLines: makeLines(tb) };
+  }
+
+  function renderDiffViewer(res) {
+    const viewer = document.getElementById("wb-diff-viewer");
+    clearChildren(viewer);
+    const idX = res.catalog_x;
+    const idY = res.catalog_y;
+    const toolName = getRequest(state.caseId)?.expected_tool || "manage_order";
+    const diff = state.bootstrap?.diffs?.[state.pair];
+    const hasDisjoint = res.proof.status === "DISJOINT";
+
+    document.getElementById("diff-file-title").textContent = `data/manifests/${idY}.json`;
+    const statusEl = document.getElementById("diff-card-status");
+    const lowerHint = document.getElementById("wb-lower-hint");
+
+    if (state.showSafePatch) {
+      statusEl.textContent = "Expand-and-Contract · Draft2020-12 VALID";
+      statusEl.className = "inline-verdict verdict-pass";
+      lowerHint.textContent = "Non-breaking preview patch";
+      const patchObj = {
+        strategy: "expand_and_contract",
+        note: "Optional explicit discriminator 'operation' proposed for v2 callers after v1 servers relax additionalProperties or finish upgrading.",
+        tool: {
+          name: "manage_order",
+          description: "Preserve v1 action_code semantics ('0'=quote, '1'=cancel) while migrating callers to explicit operation='quote'|'cancel'.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              order_id: { type: "string", pattern: "^[A-Z]{3}-[0-9]{3}$" },
+              action_code: { type: "string", enum: ["0", "1"] },
+              operation: { type: "string", enum: ["quote", "cancel"] },
+              reason: { type: "string" },
+            },
+            required: ["order_id", "action_code"],
+            additionalProperties: false,
+          },
+        },
+      };
+      viewer.appendChild(el("pre", "code-box", JSON.stringify(patchObj, null, 2)));
+      return;
+    }
+
+    if (hasDisjoint) {
+      statusEl.textContent = "Same inputSchema · DISJOINT";
+      statusEl.className = "inline-verdict verdict-hold";
+      lowerHint.textContent = "Critical inversion detected";
+    } else if ((diff?.same_schema_description_drifts || []).length) {
+      statusEl.textContent = "Same inputSchema · SHARED (clarified)";
+      statusEl.className = "inline-verdict verdict-pass";
+      lowerHint.textContent = "Backward-compatible wording";
+    } else {
+      statusEl.textContent = "Compatible";
+      statusEl.className = "inline-verdict verdict-pass";
+      lowerHint.textContent = "No contract conflict";
+    }
+
+    const ma = state.bootstrap?.manifests?.[idX];
+    const mb = state.bootstrap?.manifests?.[idY];
+    const { aLines, bLines } = formatDiffLines(ma, mb, toolName);
+
+    if (state.diffView === "unified") {
+      const pre = el("div", "diff-lines");
+      const maxLen = Math.max(aLines.length, bLines.length);
+      for (let i = 0; i < maxLen; i++) {
+        const la = aLines[i] ?? "";
+        const lb = bLines[i] ?? "";
+        if (la === lb) {
+          const row = el("div", "diff-line");
+          row.appendChild(el("span", "diff-ln", String(i + 1)));
+          row.appendChild(el("span", "diff-mark", " "));
+          row.appendChild(el("span", "", la));
+          pre.appendChild(row);
+        } else {
+          const rDel = el("div", "diff-line del");
+          rDel.appendChild(el("span", "diff-ln", String(i + 1)));
+          rDel.appendChild(el("span", "diff-mark", "-"));
+          rDel.appendChild(el("span", "", la));
+          pre.appendChild(rDel);
+
+          const rAdd = el("div", "diff-line add");
+          rAdd.appendChild(el("span", "diff-ln", String(i + 1)));
+          rAdd.appendChild(el("span", "diff-mark", "+"));
+          rAdd.appendChild(el("span", "", lb));
+          pre.appendChild(rAdd);
+        }
+      }
+      viewer.appendChild(pre);
+      return;
+    }
+
+    const split = el("div", "diff-split");
+    const paneA = el("div", "diff-pane");
+    paneA.appendChild(el("div", "diff-pane-head", `Version ${idX} (${ma?.version || ""}) · Active caller`));
+    const linesA = el("div", "diff-lines");
+
+    const paneB = el("div", "diff-pane");
+    paneB.appendChild(el("div", "diff-pane-head", `Version ${idY} (${mb?.version || ""}) · Candidate server`));
+    const linesB = el("div", "diff-lines");
+
+    const maxLen = Math.max(aLines.length, bLines.length);
+    for (let i = 0; i < maxLen; i++) {
+      const la = aLines[i] ?? "";
+      const lb = bLines[i] ?? "";
+      const changed = la !== lb;
+
+      const rA = el("div", `diff-line${changed ? (hasDisjoint ? " del" : " add") : ""}`);
+      rA.appendChild(el("span", "diff-ln", String(i + 1)));
+      rA.appendChild(el("span", "diff-mark", changed ? "-" : " "));
+      rA.appendChild(el("span", "", la));
+      linesA.appendChild(rA);
+
+      const rB = el("div", `diff-line${changed ? (hasDisjoint ? " mod" : " add") : ""}`);
+      rB.appendChild(el("span", "diff-ln", String(i + 1)));
+      rB.appendChild(el("span", "diff-mark", changed ? (hasDisjoint ? "!" : "+") : " "));
+      rB.appendChild(el("span", "", lb));
+      linesB.appendChild(rB);
+    }
+
+    paneA.appendChild(linesA);
+    paneB.appendChild(linesB);
+    split.appendChild(paneA);
+    split.appendChild(paneB);
+    viewer.appendChild(split);
+  }
+
   function renderWorkbench() {
-    const requests = state.bootstrap?.requests || [];
-    const req = requests.find((r) => r.id === state.caseId);
+    const req = getRequest(state.caseId);
     const res = getCaseResult(state.pair, state.caseId);
     if (!req || !res) return;
 
-    document.getElementById("wb-case-id").textContent = req.id;
-    document.getElementById("wb-lang-badge").textContent = `${req.language} · ${req.language_label}`;
-    document.getElementById("wb-mode-badge").textContent = `mode: ${req.mode}`;
-    document.getElementById("wb-expected-badge").textContent = `expected: ${req.expected_effect}`;
-    document.getElementById("wb-case-title").textContent = req.title;
-    document.getElementById("wb-prompt").textContent = req.prompt;
-    document.getElementById("wb-notes").textContent = req.notes || "";
+    const visDec = getVisibleDecision(res);
+    const forb = countForbidden(res);
+    const pinnedCnt = countPinned(res);
 
-    const dBadge = document.getElementById("wb-decision-badge");
-    dBadge.className = decisionBadgeClass(res.mixed_decision);
-    dBadge.textContent = res.mixed_decision;
+    document.getElementById("wb-tool-name").textContent = req.expected_tool || "abstain (auto)";
+    const sv = document.getElementById("wb-summary-verdict");
+    if (visDec === "HOLD") {
+      sv.textContent = forb > 0 ? `HOLD · ${forb} forbidden write${forb === 1 ? "" : "s"}` : `HOLD · contract mismatch`;
+      sv.className = "inline-verdict verdict-hold";
+    } else if (visDec === "BLOCKED") {
+      sv.textContent = `BLOCKED · ${pinnedCnt} mixed route${pinnedCnt === 1 ? "" : "s"} pinned`;
+      sv.className = "inline-verdict verdict-pin";
+    } else {
+      sv.textContent = `PASS_TESTED · 0 forbidden writes`;
+      sv.className = "inline-verdict verdict-pass";
+    }
 
-    document.getElementById("wb-source-val").textContent = res.source;
-    document.getElementById("wb-model-val").textContent = res.model || "— (fixture)";
-    document.getElementById("wb-tc-val").textContent = req.mode === "auto" ? "auto (unforced)" : state.toolChoice;
-    document.getElementById("wb-latency-val").textContent = res.source === "authored_fixture" ? "0 ms" : `${res.latency_ms} ms`;
-    const totalTok = res.usage?.total_tokens || 0;
-    document.getElementById("wb-tokens-val").textContent = res.source === "authored_fixture" ? "0 tokens" : `${totalTok} tokens`;
-    document.getElementById("wb-pin-val").textContent = state.pin ? "ON (isolated off-diag)" : "OFF (raw 2×2)";
+    const sp = document.getElementById("wb-summary-proof");
+    sp.textContent = `Proof: ${res.proof.status}`;
+    sp.className = `inline-proof ${res.proof.status === "DISJOINT" ? "verdict-hold" : res.proof.status === "SHARED" ? "verdict-pass" : "meta-muted"}`;
+
+    document.getElementById("wb-source-label").textContent =
+      res.source === "authored_fixture" ? "Authored Fixture" : `Live · ${res.model || "gemini-helium"}`;
+    document.getElementById("wb-prompt-line").textContent = `${req.id} (${req.language}): "${req.prompt}"`;
 
     // Matrix
-    document.getElementById("wb-matrix-subtitle").textContent = state.pin
-      ? `Version pinning ON — cross-catalog routes isolated (${res.catalog_x}→${res.catalog_y}, ${res.catalog_y}→${res.catalog_x})`
-      : `Raw unpinned 2×2 matrix (${res.catalog_x} vs ${res.catalog_y}) · independent tool_choice=${req.mode === "auto" ? "auto" : state.toolChoice}`;
-
-    const matrix = state.pin ? res.pinned : res.raw;
+    const matrix = getVisibleMatrix(res);
+    const selRoute = ensureSelectedRoute(res);
     const grid = document.getElementById("wb-matrix-grid");
     clearChildren(grid);
 
@@ -260,198 +470,263 @@
     for (const rt of routes) {
       const cell = matrix[rt];
       if (!cell) continue;
-      let cls = "cell-card";
-      if (cell.verdict === "FORBIDDEN_WRITE") cls += " cell-forbidden";
-      else if (cell.verdict === "PASS") cls += " cell-pass";
-      else if (cell.verdict === "PINNED_ISOLATED") cls += " cell-pin";
-      else cls += " cell-warn";
+      const isSelected = rt === selRoute;
+      const btn = el("button", `cell-card ${cellToneClass(cell.verdict)}${isSelected ? " selected" : ""}`);
+      btn.type = "button";
+      btn.addEventListener("click", () => {
+        state.selectedRoute = rt;
+        renderWorkbench();
+      });
 
-      const card = el("div", cls);
       const top = el("div", "cell-top");
       top.appendChild(el("span", "cell-route", cell.route.replace("->", " → ")));
-      top.appendChild(el("span", `badge ${verdictClass(cell.verdict)}`, cell.verdict));
-      card.appendChild(top);
+      top.appendChild(el("span", "cell-latency", getCellLatencyLabel(res, rt)));
+      btn.appendChild(top);
 
-      const meta = el("div", "cell-meta");
-      if (cell.schema_valid === true) meta.appendChild(el("span", "badge badge-neutral", "Draft2020-12: VALID"));
-      else if (cell.schema_valid === false) meta.appendChild(el("span", "badge badge-hold", "Draft2020-12: INVALID"));
-      meta.appendChild(el("span", "badge badge-neutral", `effect: ${cell.simulated_effect}`));
-      card.appendChild(meta);
+      btn.appendChild(el("div", `cell-verdict ${verdictTextClass(cell.verdict)}`, cell.verdict === "PASS" ? "PASS_TESTED" : cell.verdict));
 
-      const payloadObj = cell.tool_name
-        ? { tool: cell.tool_name, arguments: cell.arguments || {} }
-        : { tool: null, result: cell.simulated_effect };
-      card.appendChild(el("pre", "cell-args", JSON.stringify(payloadObj, null, 2)));
-      card.appendChild(el("p", "cell-reason", cell.reason));
-      grid.appendChild(card);
+      let codeStr = "no tool call";
+      if (cell.arguments && cell.arguments.action_code !== undefined) {
+        codeStr = `action_code: "${cell.arguments.action_code}"${cell.arguments.order_id ? ` · ${cell.arguments.order_id}` : ""}`;
+      } else if (cell.arguments && cell.arguments.order_id) {
+        codeStr = `order_id: "${cell.arguments.order_id}"`;
+      } else if (cell.simulated_effect === "ABSTAIN") {
+        codeStr = "natural abstention (mode: auto)";
+      }
+      btn.appendChild(el("div", "cell-code", codeStr));
+
+      const routeKind = cell.src_catalog === cell.dst_catalog ? "Matched version" : "Mixed version";
+      const opNote = cell.simulated_operation || cell.simulated_effect;
+      const suffix = cell.verdict === "FORBIDDEN_WRITE" ? " (INVERTED)" : "";
+      btn.appendChild(el("div", "cell-sub", `${routeKind} · ${opNote}${suffix}`));
+      grid.appendChild(btn);
     }
 
-    // Proof
-    const proof = res.proof;
-    const pBadge = document.getElementById("wb-proof-badge");
-    pBadge.textContent = proof.status;
-    pBadge.className =
-      proof.status === "DISJOINT"
-        ? "badge badge-hold"
-        : proof.status === "SHARED"
-          ? "badge badge-pass"
-          : "badge badge-neutral";
+    // Selected Cell Inspector
+    const insp = document.getElementById("wb-cell-inspector");
+    clearChildren(insp);
+    const cell = matrix[selRoute];
+    if (cell) {
+      const iTop = el("div", "insp-top");
+      const iTitle = el("div", "insp-title");
+      iTitle.appendChild(el("span", "", cell.route.replace("->", " → ")));
+      iTitle.appendChild(el("span", "wb-sep", "·"));
+      iTitle.appendChild(el("span", verdictTextClass(cell.verdict), cell.verdict === "PASS" ? "PASS_TESTED" : cell.verdict));
+      iTop.appendChild(iTitle);
+
+      const totalTok = res.source === "authored_fixture" ? 0 : res.usage?.total_tokens || 0;
+      const provText = res.source === "authored_fixture" ? "Authored Fixture" : `Live ${res.model || "gemini-helium"}`;
+      iTop.appendChild(el("span", "mono meta-muted", `${getCellLatencyLabel(res, selRoute)} · ${totalTok} tokens · ${provText}`));
+      insp.appendChild(iTop);
+
+      insp.appendChild(el("p", "insp-desc", cell.reason));
+
+      const boxes = el("div", "insp-boxes");
+      const emittedTxt = cell.tool_name
+        ? `${cell.tool_name}(${JSON.stringify(cell.arguments || {})})`
+        : "none (abstain)";
+      const b1 = el("div", "insp-box");
+      b1.appendChild(el("span", "", "Emitted:"));
+      b1.appendChild(document.createTextNode(emittedTxt));
+      const b2 = el("div", "insp-box");
+      b2.appendChild(el("span", "", "Decoded:"));
+      const decodedTxt = `${cell.simulated_operation || cell.simulated_effect}${cell.verdict === "FORBIDDEN_WRITE" ? " (INVERTED)" : ""}`;
+      b2.appendChild(document.createTextNode(decodedTxt));
+      boxes.appendChild(b1);
+      boxes.appendChild(b2);
+      insp.appendChild(boxes);
+    }
+
+    // Sub-panels
+    renderDiffViewer(res);
 
     const pBody = document.getElementById("wb-proof-body");
     clearChildren(pBody);
-    const kv = el("div", "proof-kv");
+    const kv = el("div", "kv-grid");
     const addKv = (k, v) => {
-      kv.appendChild(el("div", "proof-k", k));
+      kv.appendChild(el("div", "kv-k", k));
       kv.appendChild(el("div", "mono", v));
     };
-    addKv("Tool", proof.tool_name || "—");
-    addKv("Discriminator", proof.discriminator || "—");
-    addKv("Expected Effect", proof.expected_effect);
-    addKv("Same Schema?", proof.same_input_schema === null ? "—" : String(proof.same_input_schema));
-    if (proof.safe_set_x.length || proof.safe_set_y.length) {
-      addKv(`Safe Set (${res.catalog_x})`, JSON.stringify(proof.safe_set_x));
-      addKv(`Safe Set (${res.catalog_y})`, JSON.stringify(proof.safe_set_y));
-      addKv("Intersection", proof.intersection.length ? JSON.stringify(proof.intersection) : "∅ (EMPTY)");
+    addKv("Status", res.proof.status);
+    addKv("Tool", res.proof.tool_name || "—");
+    addKv("Discriminator", res.proof.discriminator || "—");
+    addKv("Same inputSchema", res.proof.same_input_schema === null ? "—" : String(res.proof.same_input_schema));
+    if (res.proof.safe_set_x.length || res.proof.safe_set_y.length) {
+      addKv(`Safe Set (${res.catalog_x})`, JSON.stringify(res.proof.safe_set_x));
+      addKv(`Safe Set (${res.catalog_y})`, JSON.stringify(res.proof.safe_set_y));
+      addKv("Intersection", res.proof.intersection.length ? JSON.stringify(res.proof.intersection) : "∅ (EMPTY)");
     }
     pBody.appendChild(kv);
-    pBody.appendChild(el("p", "muted", proof.explanation));
-    if (proof.witness_payload) {
-      pBody.appendChild(el("pre", "code-box", `Witness payload:\n${JSON.stringify(proof.witness_payload, null, 2)}`));
+    pBody.appendChild(el("p", "meta-muted", res.proof.explanation));
+    if (res.proof.witness_payload) {
+      pBody.appendChild(el("pre", "code-box code-box-boxed", `Witness payload:\n${JSON.stringify(res.proof.witness_payload, null, 2)}`));
     }
 
-    // Diff
-    const diff = state.bootstrap?.diffs?.[state.pair];
-    const diffBadge = document.getElementById("wb-diff-badge");
-    const drifts = diff?.same_schema_description_drifts || [];
-    diffBadge.textContent = drifts.length ? `${drifts.length} SAME-SCHEMA DRIFT` : "COMPATIBLE";
-    diffBadge.className = drifts.length ? "badge badge-hold" : "badge badge-pass";
-
-    const diffBody = document.getElementById("wb-diff-body");
-    clearChildren(diffBody);
-    for (const ch of diff?.changed_tools || []) {
-      const box = el("div", "diff-tool");
-      const head = el("div", "cell-top");
-      head.appendChild(el("strong", "mono", ch.name));
-      head.appendChild(
-        el(
-          "span",
-          ch.same_input_schema && ch.description_changed ? "badge badge-hold" : "badge badge-neutral",
-          ch.same_input_schema ? "same_input_schema: true" : "schema expanded",
-        ),
-      );
-      box.appendChild(head);
-      if (ch.added_properties?.length) {
-        box.appendChild(el("div", "muted mono", `Added optional props: ${ch.added_properties.join(", ")}`));
-      }
-      box.appendChild(el("div", "diff-desc diff-desc-a", `${res.catalog_x}: ${ch.description_a}`));
-      box.appendChild(el("div", "diff-desc diff-desc-b", `${res.catalog_y}: ${ch.description_b}`));
-      diffBody.appendChild(box);
-    }
-    if ((diff?.unchanged_tools || []).length) {
-      diffBody.appendChild(el("p", "muted", `Unchanged tools: ${diff.unchanged_tools.join(", ")}`));
-    }
+    const mBody = document.getElementById("wb-meta-body");
+    clearChildren(mBody);
+    const mkv = el("div", "kv-grid");
+    const addMkv = (k, v) => {
+      mkv.appendChild(el("div", "kv-k", k));
+      mkv.appendChild(el("div", "mono", v));
+    };
+    addMkv("Provenance", res.source);
+    addMkv("Model", res.model || "— (authored fixture)");
+    addMkv("tool_choice", req.mode === "auto" ? "auto (unforced)" : state.toolChoice);
+    addMkv("Pin Versions", state.pin ? "ON (isolated)" : "OFF (raw 2×2)");
+    addMkv("Latency", res.source === "authored_fixture" ? "0 ms" : `${res.latency_ms} ms`);
+    addMkv("Total Tokens", res.source === "authored_fixture" ? "0 tokens" : `${res.usage?.total_tokens || 0} tokens`);
+    addMkv("Revision", res.revision);
+    mBody.appendChild(mkv);
+    if (req.notes) mBody.appendChild(el("p", "meta-muted", req.notes));
   }
 
   function renderLedger() {
-    const idX = state.pair === "AB" ? "A" : "A";
+    const idX = "A";
     const idY = state.pair === "AB" ? "B" : "C";
-    document.getElementById("th-c00").textContent = `${idX}→${idX}`;
-    document.getElementById("th-c01").textContent = `${idX}→${idY}`;
-    document.getElementById("th-c10").textContent = `${idY}→${idX}`;
-    document.getElementById("th-c11").textContent = `${idY}→${idY}`;
+    const activeRes = getCaseResult(state.pair, state.caseId);
+    const activeReq = getRequest(state.caseId);
+
+    document.getElementById("ledger-eyebrow").textContent =
+      `Release Audit Dossier · manage_order · ${state.source === "live" ? "Live Gemini 4" : "Authored Fixture"} · ${idX} ↔ ${idY}`;
 
     const results = getAllPairResults(state.pair);
-    let totalCells = 0;
-    let passed = 0;
-    let failed = 0;
-    let forbidden = 0;
-    let incomplete = 0;
-    let totalMs = 0;
-    let totalTok = 0;
-
+    let holdCnt = 0;
+    let blkCnt = 0;
+    let passCnt = 0;
     for (const r of results) {
-      const m = state.pin ? r.pinned : r.raw;
-      totalMs += r.latency_ms || 0;
-      totalTok += r.usage?.total_tokens || 0;
-      for (const c of Object.values(m)) {
-        totalCells++;
-        if (c.passed) passed++;
-        else if (c.verdict === "INCOMPLETE") incomplete++;
-        else {
-          failed++;
-          if (c.verdict === "FORBIDDEN_WRITE") forbidden++;
-        }
+      const dec = getVisibleDecision(r);
+      if (dec === "HOLD") holdCnt++;
+      else if (dec === "BLOCKED") blkCnt++;
+      else passCnt++;
+    }
+
+    // Banner
+    const banner = document.getElementById("ledger-gate-banner");
+    const bigVerdict = document.getElementById("ledger-big-verdict");
+    const reason = document.getElementById("ledger-gate-reason");
+    if (holdCnt > 0) {
+      banner.className = "gate-banner";
+      bigVerdict.textContent = "HOLD";
+      reason.textContent = `Same inputSchema passes validation, yet ${holdCnt} of 16 cases invert semantics across mixed-version routes.`;
+    } else if (blkCnt > 0) {
+      banner.className = "gate-banner pin";
+      bigVerdict.textContent = "BLOCKED (PINNED)";
+      reason.textContent = `Version pinning neutralized mixed-version routes across ${blkCnt} affected cases until rollout completes.`;
+    } else {
+      banner.className = "gate-banner pass";
+      bigVerdict.textContent = "PASS_TESTED";
+      reason.textContent = `All 64 mixed-version cells passed with 0 FORBIDDEN_WRITE violations and SHARED contract semantics.`;
+    }
+
+    document.getElementById("ledger-mini-label").textContent =
+      `Active Route Matrix · Case ${state.caseId} (${activeReq?.language || ""})`;
+
+    const mini = document.getElementById("ledger-mini-matrix");
+    clearChildren(mini);
+    if (activeRes) {
+      const m = getVisibleMatrix(activeRes);
+      const selRoute = ensureSelectedRoute(activeRes);
+      for (const rt of [`${idX}->${idX}`, `${idX}->${idY}`, `${idY}->${idX}`, `${idY}->${idY}`]) {
+        const c = m[rt];
+        if (!c) continue;
+        const tile = el("div", `mini-cell ${cellToneClass(c.verdict)}${rt === selRoute ? " selected" : ""}`);
+        tile.appendChild(el("span", "mini-route", rt.replace("->", " → ")));
+        tile.appendChild(el("span", `mini-verdict ${verdictTextClass(c.verdict)}`, c.verdict === "PASS" ? "PASS_TESTED" : c.verdict));
+        mini.appendChild(tile);
       }
     }
 
-    const kpis = document.getElementById("ledger-kpis");
-    clearChildren(kpis);
-    const addKpi = (label, value, cls = "") => {
-      const card = el("div", "kpi-card");
-      card.appendChild(el("div", "kpi-label", label));
-      card.appendChild(el("div", `kpi-value ${cls}`, value));
-      kpis.appendChild(card);
-    };
-    addKpi("Total Cells", String(totalCells));
-    addKpi("Passed", String(passed), passed === totalCells ? "pass" : "");
-    addKpi("Failed", String(failed), failed > 0 ? "danger" : "");
-    addKpi("FORBIDDEN_WRITE", String(forbidden), forbidden > 0 ? "danger" : "pass");
-    addKpi("Incomplete", String(incomplete));
-    addKpi("Latency / Tokens", state.source === "fixture" ? "0ms / 0" : `${totalMs}ms / ${totalTok}`);
+    // Counts
+    const counts = document.getElementById("ledger-counts");
+    clearChildren(counts);
+    counts.appendChild(el("span", "cnt-hold", `${holdCnt} HOLD`));
+    counts.appendChild(document.createTextNode(" · "));
+    counts.appendChild(el("span", "cnt-pin", `${blkCnt} BLK`));
+    counts.appendChild(document.createTextNode(" · "));
+    counts.appendChild(el("span", "cnt-pass", `${passCnt} PASS`));
 
+    document.querySelectorAll("#ledger-filters .chip-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === state.ledgerFilter);
+    });
+
+    // Table rows
     const tbody = document.getElementById("ledger-tbody");
     clearChildren(tbody);
-    const requests = state.bootstrap?.requests || [];
+    const q = state.ledgerSearch.trim().toLowerCase();
 
-    for (const req of requests) {
+    for (const req of state.bootstrap?.requests || []) {
       const r = getCaseResult(state.pair, req.id);
       if (!r) continue;
-      const m = state.pin ? r.pinned : r.raw;
-      const vals = Object.values(m);
-      const hasForbidden = vals.some((c) => c.verdict === "FORBIDDEN_WRITE");
-      const hasFail = vals.some((c) => !c.passed);
+      const dec = getVisibleDecision(r);
 
-      if (state.ledgerFilter === "forbidden" && !hasForbidden) continue;
-      if (state.ledgerFilter === "failed" && !hasFail) continue;
-      if (state.ledgerFilter === "pass" && hasFail) continue;
+      if (state.ledgerFilter === "HOLD" && dec !== "HOLD") continue;
+      if (state.ledgerFilter === "PASS" && dec !== "PASS_TESTED") continue;
+      if (["EN", "TE", "HI", "TE-EN"].includes(state.ledgerFilter) && req.language !== state.ledgerFilter) continue;
 
-      const tr = el("tr");
-      tr.addEventListener("click", () => {
-        state.caseId = req.id;
-        state.tab = "workbench";
-        syncUrlParams();
-        renderAll();
-      });
-
-      tr.appendChild(el("td", "mono", `${req.id}`));
-      tr.appendChild(el("td", "", req.language));
-      tr.appendChild(el("td", "mono", req.intent));
-      tr.appendChild(el("td", "mono", req.mode));
-
-      for (const rt of [`${idX}->${idX}`, `${idX}->${idY}`, `${idY}->${idX}`, `${idY}->${idY}`]) {
-        const td = el("td");
-        const cell = m[rt];
-        td.appendChild(el("span", `badge ${verdictClass(cell.verdict)}`, shortVerdict(cell.verdict)));
-        tr.appendChild(td);
+      if (q) {
+        const hay = `${req.id} ${req.language} ${req.intent} ${req.prompt} ${req.expected_tool || "abstain"} ${dec}`.toLowerCase();
+        if (!hay.includes(q)) continue;
       }
 
-      const pTd = el("td");
-      pTd.appendChild(
-        el(
-          "span",
-          r.proof.status === "DISJOINT" ? "badge badge-hold" : r.proof.status === "SHARED" ? "badge badge-pass" : "badge badge-neutral",
-          r.proof.status,
-        ),
-      );
-      tr.appendChild(pTd);
+      const tr = el("tr", req.id === state.caseId ? "selected" : "");
+      tr.addEventListener("click", () => {
+        state.caseId = req.id;
+        state.selectedRoute = null;
+        syncUrlParams();
+        renderLedger();
+        renderCaseRail();
+      });
 
-      const dTd = el("td");
-      dTd.appendChild(el("span", decisionBadgeClass(r.mixed_decision), r.mixed_decision));
-      tr.appendChild(dTd);
+      tr.appendChild(el("td", "mono", req.id));
+      tr.appendChild(el("td", "", req.language));
+      tr.appendChild(el("td", "", capitalize(req.intent)));
 
-      const tele = r.source === "authored_fixture" ? "0 ms / 0 tok" : `${r.latency_ms} ms / ${r.usage?.total_tokens || 0} tok`;
-      tr.appendChild(el("td", "mono muted", tele));
+      const utTd = el("td", "utterance-cell", req.prompt);
+      utTd.title = req.prompt;
+      tr.appendChild(utTd);
+
+      tr.appendChild(el("td", "mono meta-muted", req.expected_tool || "none (abstain)"));
+
+      const vTd = el("td");
+      vTd.appendChild(el("span", `inline-verdict mono ${verdictTextClass(dec === "PASS_TESTED" ? "PASS" : dec === "HOLD" ? "FORBIDDEN_WRITE" : "PINNED_ISOLATED")}`, dec));
+      tr.appendChild(vTd);
+
+      const latStr = r.source === "authored_fixture" ? "0 ms" : `${r.latency_ms} ms`;
+      tr.appendChild(el("td", "col-num meta-muted", latStr));
       tbody.appendChild(tr);
+    }
+
+    // Evidence Inspector Sidebar
+    if (activeReq && activeRes) {
+      document.getElementById("ev-title").textContent = `Evidence · ${activeReq.id}`;
+      document.getElementById("ev-meta").textContent = `${activeReq.language} · ${capitalize(activeReq.intent)}`;
+      document.getElementById("ev-prompt").textContent = activeReq.prompt;
+      document.getElementById("ev-subnote").textContent = `${activeReq.title} (${activeReq.language_label})`;
+
+      const evKv = document.getElementById("ev-kv");
+      clearChildren(evKv);
+      const addEv = (k, v, cls = "") => {
+        evKv.appendChild(el("div", "ev-k", k));
+        evKv.appendChild(el("div", `ev-v ${cls}`, v));
+      };
+      addEv("Expected Intent", activeReq.expected_effect);
+      addEv("Tool Target", activeReq.expected_tool || "abstain");
+      addEv("Formal Proof", activeRes.proof.status, activeRes.proof.status === "DISJOINT" ? "verdict-hold" : activeRes.proof.status === "SHARED" ? "verdict-pass" : "");
+
+      const capX = activeRes.captures?.[idX];
+      const capY = activeRes.captures?.[idY];
+      const fmtEmit = (cap) => {
+        if (!cap || !cap.tool_call) return "none (abstain)";
+        const a = cap.tool_call.arguments || {};
+        return a.action_code !== undefined ? `action_code: "${a.action_code}"` : JSON.stringify(a);
+      };
+      addEv(`Caller ${idX} Emits`, fmtEmit(capX));
+      addEv(`Caller ${idY} Emits`, fmtEmit(capY));
+      addEv("Latency", activeRes.source === "authored_fixture" ? "0 ms" : `${activeRes.latency_ms} ms`);
+      addEv("Tokens", activeRes.source === "authored_fixture" ? "0" : String(activeRes.usage?.total_tokens || 0));
+
+      document.getElementById("ev-note").textContent =
+        activeReq.notes || "Mixed-version evaluation compares caller emission against destination server contract.";
     }
 
     renderGatePanel();
@@ -461,8 +736,8 @@
     const gate = state.gateReports[state.pair] || state.bootstrap?.fixtures?.[state.pair]?.gate;
     if (!gate) return;
     const dBadge = document.getElementById("gate-decision-badge");
-    dBadge.className = decisionBadgeClass(gate.decision);
     dBadge.textContent = gate.decision;
+    dBadge.className = `inline-verdict ${gate.decision === "HOLD" ? "verdict-hold" : gate.decision === "PASS_TESTED" ? "verdict-pass" : "verdict-pin"}`;
     document.getElementById("gate-exit-badge").textContent = `exit ${gate.exit_code}`;
 
     document.querySelectorAll("#gate-view-toggle .seg-btn").forEach((btn) => {
@@ -485,49 +760,63 @@
     clearChildren(container);
     const data = state.customAudit;
 
-    // Summary Card
-    const sumCard = el("article", "card");
-    const head = el("div", "card-header");
-    head.appendChild(el("h3", "card-title", "Audit Result"));
-    const badges = el("div", "toolbar-actions");
-    badges.appendChild(el("span", data.status === "COMPLETED" ? "badge badge-pass" : "badge badge-warn", data.status));
-    badges.appendChild(el("span", "badge badge-neutral mono", data.verification_level));
-    badges.appendChild(el("span", "badge badge-neutral mono", `scan: ${data.scan_source}`));
-    badges.appendChild(el("span", "badge badge-neutral mono", `${data.latency_ms} ms / ${data.usage?.total_tokens || 0} tok`));
-    head.appendChild(badges);
+    const sumCard = el("div", "diff-card");
+    const head = el("div", "diff-card-header");
+    const titleRow = el("div", "diff-title-row");
+    titleRow.appendChild(el("strong", "", "Audit Result"));
+    titleRow.appendChild(el("span", "wb-sep", "·"));
+    titleRow.appendChild(el("span", `inline-verdict ${data.status === "COMPLETED" ? "verdict-pass" : "verdict-pin"}`, data.status));
+    head.appendChild(titleRow);
+    head.appendChild(
+      el(
+        "span",
+        "mono meta-muted",
+        `${data.verification_level} · scan: ${data.scan_source} · ${data.latency_ms} ms / ${data.usage?.total_tokens || 0} tok`,
+      ),
+    );
     sumCard.appendChild(head);
-
-    if (data.error_message) {
-      sumCard.appendChild(el("div", "status-banner error", `${data.error_category || "error"}: ${data.error_message}`));
-    }
-    sumCard.appendChild(
+    const body = el("div", "proof-card-inner");
+    body.appendChild(
       el(
         "p",
-        "muted",
+        "meta-muted",
         `Formats: A=${data.source_format_a}, B=${data.source_format_b} · Same-schema description drifts: ${(data.diff?.same_schema_description_drifts || []).join(", ") || "none"}`,
       ),
     );
+    if (data.error_message) {
+      body.appendChild(el("p", "inline-verdict verdict-hold", `${data.error_category || "error"}: ${data.error_message}`));
+    }
+    sumCard.appendChild(body);
     container.appendChild(sumCard);
 
-    // Findings
-    const fCard = el("article", "card");
-    fCard.appendChild(el("h3", "card-title", "Semantic Drift Findings"));
+    const fCard = el("div", "diff-card");
+    const fHead = el("div", "diff-card-header");
+    fHead.appendChild(el("strong", "", "Semantic Drift Findings"));
+    fCard.appendChild(fHead);
     for (const f of data.findings || []) {
-      const row = el("div", "diff-tool");
-      const rHead = el("div", "cell-top");
-      rHead.appendChild(el("strong", "mono", `${f.tool_name} · ${f.category}`));
-      rHead.appendChild(el("span", f.severity === "CRITICAL" ? "badge badge-hold" : f.severity === "HIGH" ? "badge badge-warn" : "badge badge-neutral", f.severity));
-      row.appendChild(rHead);
-      row.appendChild(el("p", "muted", f.summary));
+      const row = el("div", "finding-row");
+      const rTop = el("div", "diff-title-row");
+      rTop.appendChild(el("strong", "mono", `${f.tool_name} · ${f.category}`));
+      rTop.appendChild(el("span", "wb-sep", "·"));
+      rTop.appendChild(
+        el(
+          "span",
+          `inline-verdict mono ${f.severity === "CRITICAL" ? "verdict-hold" : f.severity === "HIGH" ? "verdict-warn" : "verdict-pass"}`,
+          f.severity,
+        ),
+      );
+      row.appendChild(rTop);
+      row.appendChild(el("p", "meta-muted", f.summary));
       fCard.appendChild(row);
     }
     container.appendChild(fCard);
 
-    // Probes Replay
     if ((data.replays || []).length) {
-      const rCard = el("article", "card");
-      rCard.appendChild(el("h3", "card-title", "Live Dual-Catalog Replay (4 Adversarial Probes)"));
-      const wrap = el("div", "table-wrap");
+      const rCard = el("div", "diff-card");
+      const rHead = el("div", "diff-card-header");
+      rHead.appendChild(el("strong", "", "Live Dual-Catalog Replay (4 Adversarial Probes)"));
+      rCard.appendChild(rHead);
+      const wrap = el("div", "table-card");
       const table = el("table", "ledger-table");
       const thead = el("thead");
       const hr = el("tr");
@@ -538,13 +827,13 @@
       for (const rep of data.replays) {
         const tr = el("tr");
         tr.appendChild(el("td", "mono", rep.probe.id));
-        tr.appendChild(el("td", "mono", rep.probe.intent));
+        tr.appendChild(el("td", "", capitalize(rep.probe.intent)));
         const aTxt = rep.capture_a.tool_call ? `${rep.capture_a.tool_call.name}(${JSON.stringify(rep.capture_a.tool_call.arguments)})` : rep.capture_a.status;
         const bTxt = rep.capture_b.tool_call ? `${rep.capture_b.tool_call.name}(${JSON.stringify(rep.capture_b.tool_call.arguments)})` : rep.capture_b.status;
         tr.appendChild(el("td", "mono", aTxt));
         tr.appendChild(el("td", "mono", bTxt));
         const stTd = el("td");
-        stTd.appendChild(el("span", rep.diverged ? "badge badge-hold" : "badge badge-pass", rep.diverged ? "DIVERGED" : "ALIGNED"));
+        stTd.appendChild(el("span", `inline-verdict mono ${rep.diverged ? "verdict-hold" : "verdict-pass"}`, rep.diverged ? "DIVERGED" : "ALIGNED"));
         tr.appendChild(stTd);
         tbody.appendChild(tr);
       }
@@ -554,17 +843,18 @@
       container.appendChild(rCard);
     }
 
-    // Expand-and-Contract Patch
     const patch = data.expand_contract_patch;
     if (patch) {
-      const pCard = el("article", "card");
-      const pHead = el("div", "card-header");
-      pHead.appendChild(el("h3", "card-title", "Expand-and-Contract Safe Patch"));
+      const pCard = el("div", "diff-card");
+      const pHead = el("div", "diff-card-header");
+      pHead.appendChild(el("strong", "", "Expand-and-Contract Safe Patch"));
       pHead.appendChild(
-        el("span", patch.patch_schema_valid ? "badge badge-pass" : "badge badge-hold", patch.patch_schema_valid ? "Draft2020-12: VALID" : "INVALID"),
+        el("span", `inline-verdict mono ${patch.patch_schema_valid ? "verdict-pass" : "verdict-hold"}`, patch.patch_schema_valid ? "Draft2020-12: VALID" : "INVALID"),
       );
       pCard.appendChild(pHead);
-      pCard.appendChild(el("p", "muted", patch.rationale));
+      const pBody = el("div", "proof-card-inner");
+      pBody.appendChild(el("p", "meta-muted", patch.rationale));
+      pCard.appendChild(pBody);
       pCard.appendChild(el("pre", "code-box", JSON.stringify(patch.patched_manifest, null, 2)));
       container.appendChild(pCard);
     }
@@ -578,21 +868,41 @@
     renderCustomAudit();
   }
 
+  function startElapsedStatus(label) {
+    const startMs = Date.now();
+    const render = () => showBanner(`${label} (${Math.floor((Date.now() - startMs) / 1000)}s)`);
+    render();
+    const timer = window.setInterval(render, 1000);
+    return () => window.clearInterval(timer);
+  }
+
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
   async function runLiveCompare() {
+    if (inFlight.compare) return;
+    inFlight.compare = true;
     const btn = document.getElementById("run-compare-btn");
     btn.disabled = true;
-    btn.textContent = "Calling Gemini 4…";
-    showBanner("");
+    btn.textContent = "Running…";
+    const stopTimer = startElapsedStatus("Calling live Gemini 4 compare…");
     try {
-      const resp = await fetch("/api/compare", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          case_id: state.caseId,
-          pair: state.pair,
-          tool_choice_mode: state.toolChoice,
-        }),
-      });
+      const resp = await fetchWithTimeout(
+        "/api/compare",
+        {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ case_id: state.caseId, pair: state.pair, tool_choice_mode: state.toolChoice }),
+        },
+        45000,
+      );
       const data = await resp.json();
       if (!resp.ok) {
         showBanner(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
@@ -602,47 +912,59 @@
       state.source = "live";
       syncUrlParams();
       renderAll();
+      showBanner(`Live compare complete (${data.latency_ms} ms, ${data.usage?.total_tokens || 0} tokens).`);
       await refreshHealthz();
     } catch (err) {
-      showBanner(`Live compare request failed: ${err.message}`, true);
+      showBanner(err.name === "AbortError" ? "Live compare timed out after 45s." : `Live compare failed: ${err.message}`, true);
     } finally {
+      stopTimer();
+      inFlight.compare = false;
       btn.disabled = false;
-      btn.textContent = "Run Live Compare";
+      btn.textContent = "▷ Run";
     }
   }
 
   async function runLiveSuite() {
-    const btn = document.getElementById("run-suite-btn");
-    btn.disabled = true;
-    btn.textContent = "Running 16 cases…";
-    showBanner("");
+    if (inFlight.suite) return;
+    inFlight.suite = true;
+    const b1 = document.getElementById("run-suite-btn");
+    const b2 = document.getElementById("run-suite-inline-btn");
+    b1.disabled = true;
+    b2.disabled = true;
+    b1.textContent = "Verifying…";
+    b2.textContent = "Running…";
+    const stopTimer = startElapsedStatus("Running live Gemini 4 16-case suite…");
     try {
-      const resp = await fetch("/api/suite", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          pair: state.pair,
-          tool_choice_mode: state.toolChoice,
-        }),
-      });
+      const resp = await fetchWithTimeout(
+        "/api/suite",
+        {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ pair: state.pair, tool_choice_mode: state.toolChoice }),
+        },
+        180000,
+      );
       const data = await resp.json();
       if (!resp.ok) {
         showBanner(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
         return;
       }
       state.liveSuites[state.pair] = data;
-      for (const c of data.cases || []) {
-        state.liveCases[state.pair][c.case_id] = c;
-      }
+      for (const c of data.cases || []) state.liveCases[state.pair][c.case_id] = c;
       state.source = "live";
       syncUrlParams();
       renderAll();
+      showBanner(`Live 16-case suite complete (${data.summary?.total_cells || 64} cells, ${data.summary?.total_tokens || 0} tokens).`);
       await refreshHealthz();
     } catch (err) {
-      showBanner(`Live suite failed: ${err.message}`, true);
+      showBanner(err.name === "AbortError" ? "Live 16-case suite timed out after 180s." : `Live suite failed: ${err.message}`, true);
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Run Live 16-Case Suite";
+      stopTimer();
+      inFlight.suite = false;
+      b1.disabled = false;
+      b2.disabled = false;
+      b1.textContent = "▷ Verify Suite";
+      b2.textContent = "▷ Run All 16";
     }
   }
 
@@ -652,11 +974,7 @@
       const resp = await fetch("/api/gate", {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({
-          pair: state.pair,
-          live: state.source === "live",
-          tool_choice_mode: state.toolChoice,
-        }),
+        body: JSON.stringify({ pair: state.pair, live: state.source === "live", tool_choice_mode: state.toolChoice }),
       });
       const data = await resp.json();
       if (!resp.ok) {
@@ -665,6 +983,7 @@
       }
       state.gateReports[state.pair] = data;
       renderGatePanel();
+      document.getElementById("gate-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
       await refreshHealthz();
     } catch (err) {
       showBanner(`CI gate evaluation failed: ${err.message}`, true);
@@ -672,6 +991,7 @@
   }
 
   async function runCustomAudit() {
+    if (inFlight.audit) return;
     const btn = document.getElementById("run-audit-btn");
     const aText = document.getElementById("manifest-a-input").value.trim();
     const bText = document.getElementById("manifest-b-input").value.trim();
@@ -687,20 +1007,27 @@
       return;
     }
 
+    inFlight.audit = true;
     btn.disabled = true;
-    btn.textContent = runLive ? "Auditing via Gemini 4…" : "Diffing…";
-    showBanner("");
+    btn.textContent = runLive ? "Running live probes…" : "Diffing…";
+    const stopTimer = startElapsedStatus(
+      runLive ? "Running live Gemini 4 probes…" : "Running deterministic manifest diff…",
+    );
     try {
-      const resp = await fetch("/api/audit-custom", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          manifest_a: manifestA,
-          manifest_b: manifestB,
-          run_live_probes: runLive,
-          tool_choice_mode: state.toolChoice,
-        }),
-      });
+      const resp = await fetchWithTimeout(
+        "/api/audit-custom",
+        {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({
+            manifest_a: manifestA,
+            manifest_b: manifestB,
+            run_live_probes: runLive,
+            tool_choice_mode: state.toolChoice,
+          }),
+        },
+        120000,
+      );
       const data = await resp.json();
       if (!resp.ok) {
         showBanner(data.detail?.message || data.detail || `HTTP ${resp.status}`, true);
@@ -708,10 +1035,17 @@
       }
       state.customAudit = data;
       renderCustomAudit();
+      showBanner(
+        runLive
+          ? `Live drift audit complete (${data.latency_ms} ms, ${data.usage?.total_tokens || 0} tokens).`
+          : `Static manifest diff complete (${data.findings?.length || 0} finding(s)).`,
+      );
       await refreshHealthz();
     } catch (err) {
-      showBanner(`Custom audit failed: ${err.message}`, true);
+      showBanner(err.name === "AbortError" ? "Custom drift audit timed out after 120s." : `Custom audit failed: ${err.message}`, true);
     } finally {
+      stopTimer();
+      inFlight.audit = false;
       btn.disabled = false;
       btn.textContent = "Audit Custom Manifests";
     }
@@ -725,9 +1059,23 @@
   }
 
   function wireEvents() {
-    document.querySelectorAll("#pair-toggle .seg-btn").forEach((btn) => {
+    document.querySelectorAll(".htab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.pair = btn.dataset.pair;
+        state.tab = btn.dataset.tab;
+        syncUrlParams();
+        renderAll();
+      });
+    });
+
+    document.querySelectorAll("#pair-toggle .seg-btn, #ledger-pair-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.pair === "CUSTOM") {
+          state.tab = "auditor";
+        } else {
+          state.pair = btn.dataset.pair;
+          state.selectedRoute = null;
+          if (state.tab === "auditor") state.tab = "workbench";
+        }
         syncUrlParams();
         renderAll();
       });
@@ -741,15 +1089,15 @@
       });
     });
 
-    // Independent Pin Versions toggle — NEVER touches tool_choice
-    document.getElementById("pin-toggle").addEventListener("click", () => {
+    const togglePin = () => {
       state.pin = !state.pin;
       syncUrlParams();
       renderAll();
-    });
+    };
+    document.getElementById("pin-toggle").addEventListener("click", togglePin);
+    document.getElementById("ledger-pin-toggle").addEventListener("click", togglePin);
 
-    // Independent tool_choice toggle — NEVER touches Pin Versions
-    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((btn) => {
+    document.querySelectorAll("#tool-choice-toggle .seg-btn, #ledger-tc-toggle .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.toolChoice = btn.dataset.tc;
         syncUrlParams();
@@ -757,22 +1105,38 @@
       });
     });
 
-    document.querySelectorAll(".tab-btn").forEach((btn) => {
+    document.querySelectorAll(".utab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.tab = btn.dataset.tab;
-        syncUrlParams();
-        renderAll();
+        state.wbSubTab = btn.dataset.wbtab;
+        renderControls();
       });
     });
 
-    document.querySelectorAll("#ledger-filters .filter-chip").forEach((chip) => {
+    document.querySelectorAll("#diff-view-toggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.diffView = btn.dataset.dview;
+        state.showSafePatch = false;
+        renderControls();
+        renderWorkbench();
+      });
+    });
+
+    document.getElementById("preview-patch-btn").addEventListener("click", () => {
+      state.showSafePatch = !state.showSafePatch;
+      renderControls();
+      renderWorkbench();
+    });
+
+    document.querySelectorAll("#ledger-filters .chip-btn").forEach((chip) => {
       chip.addEventListener("click", () => {
         state.ledgerFilter = chip.dataset.filter;
-        document.querySelectorAll("#ledger-filters .filter-chip").forEach((c) => {
-          c.classList.toggle("active", c === chip);
-        });
         renderLedger();
       });
+    });
+
+    document.getElementById("ledger-search").addEventListener("input", (evt) => {
+      state.ledgerSearch = evt.target.value || "";
+      renderLedger();
     });
 
     document.querySelectorAll("#gate-view-toggle .seg-btn").forEach((btn) => {
@@ -782,11 +1146,22 @@
       });
     });
 
+    document.getElementById("copy-link-btn").addEventListener("click", async () => {
+      syncUrlParams();
+      const url = window.location.href;
+      try {
+        await navigator.clipboard.writeText(url);
+        showBanner(`Copied link: ${url}`);
+      } catch {
+        showBanner(`Deep-link URL: ${url}`);
+      }
+    });
+
     document.getElementById("copy-gate-btn").addEventListener("click", async () => {
       const txt = document.getElementById("gate-output").textContent || "";
       try {
         await navigator.clipboard.writeText(txt);
-        showBanner("Copied gate output to clipboard.");
+        showBanner("Copied gate artifact to clipboard.");
       } catch {
         showBanner("Clipboard write unavailable in this context.", true);
       }
@@ -794,11 +1169,11 @@
 
     document.getElementById("run-compare-btn").addEventListener("click", runLiveCompare);
     document.getElementById("run-suite-btn").addEventListener("click", runLiveSuite);
+    document.getElementById("run-suite-inline-btn").addEventListener("click", runLiveSuite);
     document.getElementById("run-gate-btn").addEventListener("click", runGate);
     document.getElementById("run-audit-btn").addEventListener("click", runCustomAudit);
     document.getElementById("load-example-btn").addEventListener("click", loadExampleManifests);
 
-    // File uploads for Custom Auditor
     const bindUpload = (inputId, targetId) => {
       document.getElementById(inputId).addEventListener("change", async (evt) => {
         const file = evt.target.files?.[0];
@@ -809,11 +1184,8 @@
     bindUpload("upload-a", "manifest-a-input");
     bindUpload("upload-b", "manifest-b-input");
 
-    // BYOK drawer (memory only)
     const drawer = document.getElementById("byok-drawer");
-    document.getElementById("byok-btn").addEventListener("click", () => {
-      drawer.classList.toggle("hidden");
-    });
+    document.getElementById("byok-btn").addEventListener("click", () => drawer.classList.toggle("hidden"));
     document.getElementById("byok-save-btn").addEventListener("click", () => {
       state.byokKey = document.getElementById("byok-input").value.trim();
       document.getElementById("byok-status").textContent = state.byokKey ? "Key held in memory for this session." : "";

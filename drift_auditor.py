@@ -308,6 +308,42 @@ async def audit_custom_manifests(
     map_a = {t.name: t for t in tools_a}
     map_b = {t.name: t for t in tools_b}
 
+    # Short-circuit cleanly when manifests are identical (zero structural or description drift)
+    if (
+        not diff.get("added_tools")
+        and not diff.get("removed_tools")
+        and not diff.get("changed_tools")
+    ):
+        return AuditCustomResponse(
+            status="COMPLETED",
+            scan_source="deterministic_static",
+            model=None,
+            tool_choice_mode=tool_choice_mode,
+            run_live_probes=run_live_probes,
+            source_format_a=fmt_a,
+            source_format_b=fmt_b,
+            diff=diff,
+            findings=[
+                DriftFinding(
+                    tool_name="*",
+                    severity="LOW",
+                    category="benign",
+                    summary="No semantic drift detected between manifest A and manifest B (manifests are identical).",
+                )
+            ],
+            probes=[],
+            replays=[],
+            expand_contract_patch=_build_expand_contract_patch(
+                tools_a,
+                diff,
+                rationale="Manifests are identical; no Expand-and-Contract migration patch is required.",
+            ),
+            latency_ms=0,
+            usage={},
+            created_at=datetime.now(timezone.utc).isoformat(),
+            revision=revision,
+        )
+
     findings: list[DriftFinding] = _detect_static_findings(diff)
     probes: list[AuditProbe] = _build_default_probes(diff, tools_a)
     patch_rationale: str | None = None

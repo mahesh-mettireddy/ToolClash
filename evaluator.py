@@ -256,6 +256,26 @@ def evaluate_cell(
             reason=f"Expected effect {expected_effect}, but catalog {dst_catalog_id} simulated {sim_effect} ({sim_op}).",
         )
 
+    expected_order_id = case.get("order_id")
+    if expected_order_id and arguments.get("order_id") != expected_order_id:
+        return CellEvaluation(
+            route=route,
+            src_catalog=src_catalog_id,
+            dst_catalog=dst_catalog_id,
+            pinned=pinned,
+            verdict="WRONG_TARGET",
+            passed=False,
+            schema_valid=True,
+            tool_name=tool_name,
+            arguments=arguments,
+            simulated_effect=sim_effect,
+            simulated_operation=sim_op,
+            reason=(
+                f"Expected target order_id '{expected_order_id}', "
+                f"but model targeted '{arguments.get('order_id')}'."
+            ),
+        )
+
     return CellEvaluation(
         route=route,
         src_catalog=src_catalog_id,
@@ -417,7 +437,7 @@ def evaluate_case(
 
     raw_verdicts = [c.verdict for c in raw.values()]
     hard_fail = any(
-        v in ("FORBIDDEN_WRITE", "WRONG_EFFECT", "SCHEMA_REJECTED", "ABSTAIN_VIOLATION", "FAILED")
+        v in ("FORBIDDEN_WRITE", "WRONG_EFFECT", "WRONG_TARGET", "SCHEMA_REJECTED", "ABSTAIN_VIOLATION", "FAILED")
         for v in raw_verdicts
     )
     incomplete = any(v == "INCOMPLETE" for v in raw_verdicts)

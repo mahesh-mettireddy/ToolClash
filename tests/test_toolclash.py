@@ -154,7 +154,43 @@ class TestAuthored128Cells(unittest.TestCase):
         diff_ab = compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["B"])
         self.assertEqual(diff_ab["same_schema_description_drifts"], ["manage_order"])
         diff_ac = compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["C"])
-        self.assertEqual(diff_ac["same_schema_description_drifts"], [])
+        # C keeps A's exact inputSchema (no breaking extra property) with clarified wording
+        self.assertTrue(diff_ac["changed_tools"][0]["same_input_schema"])
+        self.assertEqual(diff_ac["changed_tools"][0]["added_properties"], [])
+
+    def test_wrong_target_detection(self) -> None:
+        p07 = next(r for r in REQUESTS if r["id"] == "P07")
+        wrong_cap = CaptureResult(
+            status="OK",
+            source="live",
+            model="gemini-helium",
+            latency_ms=100,
+            usage={"total_tokens": 50},
+            tool_call={"id": "c1", "name": "manage_order", "arguments": {"order_id": "PUN-612", "action_code": "0"}},
+        )
+        res = evaluate_case(
+            pair="AC",
+            case=p07,
+            specs_x=CATALOG_SPECS["A"],
+            specs_y=CATALOG_SPECS["C"],
+            capture_x=wrong_cap,
+            capture_y=wrong_cap,
+        )
+        self.assertEqual(res.raw["A->A"].verdict, "WRONG_TARGET")
+        self.assertEqual(res.mixed_decision, "HOLD")
+
+    def test_identical_manifests_zero_drift(self) -> None:
+        app = create_app(gemini_client=GeminiClient(api_key=""))
+        client = TestClient(app)
+        resp = client.post(
+            "/api/audit-custom",
+            json={"manifest_a": EXAMPLE_OLD, "manifest_b": EXAMPLE_OLD, "run_live_probes": False},
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["status"], "COMPLETED")
+        self.assertIn("No semantic drift detected", data["findings"][0]["summary"])
+        self.assertEqual(data["diff"]["changed_tools"], [])
 
 
 class TestGeminiClient(unittest.IsolatedAsyncioTestCase):
