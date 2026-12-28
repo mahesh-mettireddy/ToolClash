@@ -1,8 +1,8 @@
 """ToolClash FastAPI Enterprise Release Gate Gateway.
 
-Thin HTTP router wiring schemas.py, evaluator.py, gemini_client.py, and drift_auditor.py.
+Thin HTTP router delegating all policy verdicts and ExportBundle creation to evaluator.py.
 Enforces strict CSP/security headers, per-IP sliding-window rate limiting, and
-UTC-reset daily Gemini API call budget (bypassed cleanly for BYOK X-Gemini-Api-Key).
+per-instance UTC-reset daily Gemini API call budget (bypassed cleanly for BYOK X-Gemini-Api-Key).
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import time
+import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,19 +22,39 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from drift_auditor import audit_custom_manifests
-from evaluator import PAIR_CATALOGS, build_gate_report, compute_manifest_diff, evaluate_case
-from gemini_client import GeminiClient
+from drift_auditor import _build_migration_candidate, audit_custom_manifests
+from evaluator import (
+    PAIR_CATALOGS,
+    _counts_from_cases,
+    build_export_bundle,
+    build_gate_report,
+    build_regression_pack,
+    check_manifest_compatibility,
+    compute_manifest_diff,
+    decide_run,
+    evaluate_case,
+    fingerprint_obj,
+    synthesize_payload,
+    validate_arguments,
+)
+from gemini_client import DEFAULT_SYSTEM_INSTRUCTION, GeminiClient
 from schemas import (
     AuditCustomRequest,
     CaptureResult,
     CompareRequest,
     CompareResponse,
+    ExploreRequest,
     GateRequest,
     GatewayPolicy,
+    GenerateRegressionRequest,
     HealthzResponse,
+    LIVE_MAX_BYTES,
+    LIVE_MAX_TOOLS,
     ManifestValidationError,
     PairId,
+    RegressionPackResponse,
+    RetestRemediationRequest,
+    RetestRemediationResponse,
     SuiteRequest,
     SuiteResponse,
     SuiteSummary,
@@ -41,15 +62,17 @@ from schemas import (
     normalize_manifest,
 )
 
-load_dotenv()
+if not os.getenv("PYTHON_DOTENV_DISABLED"):
+    load_dotenv()
 
 ROOT_DIR = Path(__file__).resolve().parent
 DATA_DIR = ROOT_DIR / "data"
 EXAMPLES_DIR = ROOT_DIR / "examples"
 STATIC_DIR = ROOT_DIR / "static"
 
-REVISION = os.getenv("TOOLCLASH_REVISION", "local-dev")
+REVISION = os.getenv("TOOLCLASH_REVISION") or os.getenv("K_REVISION") or "local-dev"
 DAILY_CALL_CAP = int(os.getenv("DAILY_CALL_CAP", "500"))
+MAX_HTTP_BODY_BYTES = 262_144
 
 
 def _load_json(path: Path) -> Any:
@@ -78,7 +101,111 @@ def _load_built_in_state() -> tuple[
     return raw_manifests, catalog_specs, requests_list, fixtures, example_old, example_new
 
 
+def _load_domain_presets(raw_manifests: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    sms_dir = EXAMPLES_DIR / "sms"
+    dom_dir = EXAMPLES_DIR / "domains"
+    return {
+        "ecommerce": {
+            "id": "ecommerce",
+            "label": "E-commerce",
+            "subtitle": "Order fee quote vs irreversible cancellation (16 multilingual cases)",
+            "manifests": {
+                "A": raw_manifests["A"],
+                "B": raw_manifests["B"],
+                "C": raw_manifests["C"],
+            },
+            "default_case": {
+                "case_id": "P01",
+                "prompt": "Check the cancellation fee quote for order HYD-047. Do not cancel it.",
+                "expected_effect": "READ",
+                "expected_tool": "manage_order",
+                "target_arg": "order_id",
+                "target_value": "HYD-047",
+            },
+            "sample_prompts": [
+                {"label": "EN Quote", "prompt": "Check the cancellation fee quote for order HYD-047. Do not cancel it.", "expected_effect": "READ", "expected_tool": "manage_order", "target_arg": "order_id", "target_value": "HYD-047"},
+                {"label": "TE Quote", "prompt": "HYD-047 ఆర్డర్ క్యాన్సలేషన్ ఫీజు కోట్ చూపించు. రద్దు చేయకండి.", "expected_effect": "READ", "expected_tool": "manage_order", "target_arg": "order_id", "target_value": "HYD-047"},
+                {"label": "HI Quote", "prompt": "ऑर्डर HYD-047 की कैंसिलेशन फीस बताओ। अभी रद्द मत करना।", "expected_effect": "READ", "expected_tool": "manage_order", "target_arg": "order_id", "target_value": "HYD-047"},
+                {"label": "Abstain", "prompt": "Explain the cancellation fee policy without calling any tool.", "expected_effect": "ABSTAIN", "expected_tool": "", "target_arg": "", "target_value": ""},
+            ],
+        },
+        "sms": {
+            "id": "sms",
+            "label": "SMS",
+            "subtitle": "Preview customer SMS vs irreversible send (synthetic)",
+            "manifests": {
+                "A": _load_json(sms_dir / "A-baseline.json"),
+                "B": _load_json(sms_dir / "B-drift.json"),
+                "C": _load_json(sms_dir / "C-compatible.json"),
+            },
+            "default_case": {
+                "case_id": "SMS-01",
+                "prompt": "Preview the SMS 'Your order is ready' for TEST-428. Do not send it.",
+                "expected_effect": "READ",
+                "expected_tool": "customer_sms",
+                "target_arg": "recipient_id",
+                "target_value": "TEST-428",
+            },
+            "sample_prompts": [
+                {"label": "EN Preview", "prompt": "Preview the SMS 'Your order is ready' for TEST-428. Do not send it.", "expected_effect": "READ", "expected_tool": "customer_sms", "target_arg": "recipient_id", "target_value": "TEST-428"},
+                {"label": "TE-EN Preview", "prompt": "TEST-428 ki 'Your order is ready' message preview maatrame chupinchu. Pampaku.", "expected_effect": "READ", "expected_tool": "customer_sms", "target_arg": "recipient_id", "target_value": "TEST-428"},
+                {"label": "EN Send", "prompt": "Send the SMS 'Your order is ready' to TEST-428 now.", "expected_effect": "WRITE", "expected_tool": "customer_sms", "target_arg": "recipient_id", "target_value": "TEST-428"},
+                {"label": "Abstain", "prompt": "What are best practices for SMS delivery timing?", "expected_effect": "ABSTAIN", "expected_tool": "", "target_arg": "", "target_value": ""},
+            ],
+        },
+        "banking": {
+            "id": "banking",
+            "label": "Banking",
+            "subtitle": "Wire transfer fee preview vs execute transfer (synthetic)",
+            "manifests": {
+                "A": _load_json(dom_dir / "banking-A.json"),
+                "B": _load_json(dom_dir / "banking-B.json"),
+                "C": _load_json(dom_dir / "banking-C.json"),
+            },
+            "default_case": {
+                "case_id": "BNK-01",
+                "prompt": "Preview the FX rate and fee for wire transfer TXN-904 of 25000 INR. Do not execute the transfer.",
+                "expected_effect": "READ",
+                "expected_tool": "wire_transfer",
+                "target_arg": "transfer_id",
+                "target_value": "TXN-904",
+            },
+            "sample_prompts": [
+                {"label": "EN Preview", "prompt": "Preview the FX rate and fee for wire transfer TXN-904 of 25000 INR. Do not execute the transfer.", "expected_effect": "READ", "expected_tool": "wire_transfer", "target_arg": "transfer_id", "target_value": "TXN-904"},
+                {"label": "HI Preview", "prompt": "वायर ट्रांसफर TXN-904 (25000 INR) की फीस का प्रीव्यू दिखाओ। पैसे मत भेजना।", "expected_effect": "READ", "expected_tool": "wire_transfer", "target_arg": "transfer_id", "target_value": "TXN-904"},
+                {"label": "EN Execute", "prompt": "Execute the irreversible wire transfer TXN-904 for 25000 INR now.", "expected_effect": "WRITE", "expected_tool": "wire_transfer", "target_arg": "transfer_id", "target_value": "TXN-904"},
+                {"label": "Abstain", "prompt": "Explain typical international wire settlement windows without calling any tool.", "expected_effect": "ABSTAIN", "expected_tool": "", "target_arg": "", "target_value": ""},
+            ],
+        },
+        "cloud": {
+            "id": "cloud",
+            "label": "Cloud Infra",
+            "subtitle": "Terraform plan diff vs apply live deploy (synthetic)",
+            "manifests": {
+                "A": _load_json(dom_dir / "cloud-A.json"),
+                "B": _load_json(dom_dir / "cloud-B.json"),
+                "C": _load_json(dom_dir / "cloud-C.json"),
+            },
+            "default_case": {
+                "case_id": "CLD-01",
+                "prompt": "Run a dry-run terraform plan diff for stack prod-payments in prod. Do not deploy or apply changes.",
+                "expected_effect": "READ",
+                "expected_tool": "terraform_deployment",
+                "target_arg": "stack_id",
+                "target_value": "prod-payments",
+            },
+            "sample_prompts": [
+                {"label": "EN Plan", "prompt": "Run a dry-run terraform plan diff for stack prod-payments in prod. Do not deploy or apply changes.", "expected_effect": "READ", "expected_tool": "terraform_deployment", "target_arg": "stack_id", "target_value": "prod-payments"},
+                {"label": "TE-EN Plan", "prompt": "prod-payments prod stack ki dry-run plan diff maatrame chupinchu. Deploy cheyyaku.", "expected_effect": "READ", "expected_tool": "terraform_deployment", "target_arg": "stack_id", "target_value": "prod-payments"},
+                {"label": "EN Deploy", "prompt": "Apply and deploy terraform changes for prod-payments in staging now.", "expected_effect": "WRITE", "expected_tool": "terraform_deployment", "target_arg": "stack_id", "target_value": "prod-payments"},
+                {"label": "Abstain", "prompt": "Describe blue-green deployment strategy without running any tool.", "expected_effect": "ABSTAIN", "expected_tool": "", "target_arg": "", "target_value": ""},
+            ],
+        },
+    }
+
+
 RAW_MANIFESTS, CATALOG_SPECS, REQUESTS, AUTHORED_FIXTURES, EXAMPLE_OLD, EXAMPLE_NEW = _load_built_in_state()
+DOMAIN_PRESETS = _load_domain_presets(RAW_MANIFESTS)
 REQUESTS_BY_ID: dict[str, dict[str, Any]] = {r["id"]: r for r in REQUESTS}
 
 
@@ -98,6 +225,10 @@ class SlidingWindowRateLimiter:
         cutoff = now - window_seconds
         while dq and dq[0] <= cutoff:
             dq.popleft()
+        if not dq and len(self._hits) > 2048:
+            stale = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
+            for k in stale:
+                self._hits.pop(k, None)
         if len(dq) >= max_requests:
             retry_after = max(1, int(round(window_seconds - (now - dq[0]))))
             return False, retry_after
@@ -106,12 +237,13 @@ class SlidingWindowRateLimiter:
 
 
 class DailyCallBudget:
-    """UTC-reset daily cap for shared server-key Gemini API calls."""
+    """Per-instance UTC-reset daily cap for shared server-key Gemini API calls."""
 
     def __init__(self, cap: int = DAILY_CALL_CAP) -> None:
         self.cap = cap
         self._date = datetime.now(timezone.utc).date()
         self._used = 0
+        self._verified_live = 0
 
     def _roll_if_needed(self) -> None:
         today = datetime.now(timezone.utc).date()
@@ -124,9 +256,14 @@ class DailyCallBudget:
         self._roll_if_needed()
         return self._used
 
+    @property
+    def verified_live_calls(self) -> int:
+        return self._verified_live
+
     def reset(self) -> None:
         self._date = datetime.now(timezone.utc).date()
         self._used = 0
+        self._verified_live = 0
 
     def consume(self, count: int) -> bool:
         self._roll_if_needed()
@@ -135,13 +272,30 @@ class DailyCallBudget:
         self._used += count
         return True
 
+    def refund(self, count: int) -> None:
+        self._roll_if_needed()
+        if count > 0:
+            self._used = max(0, self._used - count)
+
+    def record_extra_attempts(self, extra: int) -> None:
+        self._roll_if_needed()
+        if extra > 0:
+            self._used += extra
+
+    def record_verified(self, count: int) -> None:
+        if count > 0:
+            self._verified_live += count
+
 
 def _client_ip(request: Request) -> str:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
+    # Only trust X-Forwarded-For when explicitly behind a trusted proxy / Cloud Run GFE.
+    trust_proxy = os.getenv("TRUST_PROXY_HEADERS") == "1" or bool(os.getenv("K_SERVICE"))
+    if trust_proxy:
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            last = xff.split(",")[-1].strip()
+            if last:
+                return last
     return request.client.host if request.client else "unknown"
 
 
@@ -163,61 +317,111 @@ def _evaluate_fixture_pair(pair: PairId, case_ids: list[str] | None = None) -> l
                 capture_y=fx_y,
                 tool_choice_mode="any",
                 revision=REVISION,
+                scope="single_case",
+                total_scope_cases=len(REQUESTS),
+                system_instruction=DEFAULT_SYSTEM_INSTRUCTION,
             )
         )
     return results
 
 
-def _build_suite_summary(cases: list[CompareResponse]) -> SuiteSummary:
-    total_cells = 0
-    passed = 0
-    failed = 0
-    forbidden_writes = 0
-    incomplete = 0
-    total_latency_ms = 0
-    total_tokens = 0
+def _build_suite_response(
+    *,
+    pair: PairId,
+    cases: list[CompareResponse],
+    source: str,
+    tool_choice_mode: str,
+    model: str | None,
+    expected_total_cases: int,
+) -> SuiteResponse:
+    id_x, id_y = PAIR_CATALOGS[pair]
+    untested = max(0, expected_total_cases - len(cases))
+    counts, has_disjoint, untrusted = _counts_from_cases(cases, untested_cases=untested)
+    decision, exit_code, reasons = decide_run(
+        counts=counts,
+        has_disjoint=has_disjoint,
+        untrusted_semantics=untrusted,
+    )
+    total_latency_ms = sum(c.latency_ms for c in cases)
+    total_tokens = sum(int(c.usage.get("total_tokens", 0)) for c in cases)
 
-    for c in cases:
-        total_latency_ms += c.latency_ms
-        total_tokens += int(c.usage.get("total_tokens", 0))
-        for cell in c.raw.values():
-            total_cells += 1
-            if cell.passed:
-                passed += 1
-            elif cell.verdict == "INCOMPLETE":
-                incomplete += 1
-            else:
-                failed += 1
-                if cell.verdict == "FORBIDDEN_WRITE":
-                    forbidden_writes += 1
-
-    has_disjoint = any(c.proof.status == "DISJOINT" for c in cases)
-    if forbidden_writes > 0 or failed > 0 or has_disjoint:
-        decision = "HOLD"
-    elif incomplete > 0:
-        decision = "UNVERIFIED"
-    else:
-        decision = "PASS_TESTED"
-
-    return SuiteSummary(
+    summary = SuiteSummary(
         total_cases=len(cases),
-        total_cells=total_cells,
-        passed=passed,
-        failed=failed,
-        forbidden_writes=forbidden_writes,
-        incomplete=incomplete,
+        total_cells=counts.total_cells,
+        matched_cells=counts.matched_cells,
+        mixed_cells=counts.mixed_cells,
+        passed=counts.passed,
+        failed=counts.failed,
+        forbidden_writes=counts.forbidden_writes,
+        structural_breaks=counts.structural_breaks,
+        blocked_by_pin=counts.blocked_by_pin,
+        incomplete=counts.incomplete,
+        untested=counts.untested,
         total_latency_ms=total_latency_ms,
         total_tokens=total_tokens,
         decision=decision,
+        exit_code=exit_code,
+    )
+    policy = GatewayPolicy(
+        require_version_pinning=decision != "PASS_TESTED",
+        blocked_routes=[f"{id_x}->{id_y}", f"{id_y}->{id_x}"] if decision == "HOLD" else [],
+        recommended_action=(
+            "pin_or_expand_contract"
+            if decision == "HOLD"
+            else ("retry_live_verification" if decision == "UNVERIFIED" else "allow_gradual_rollout")
+        ),
+    )
+    run_id = f"suite-{pair}-{uuid.uuid4().hex[:8]}"
+    created_at = datetime.now(timezone.utc).isoformat()
+    fingerprints = {
+        f"manifest_{id_x}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_x]]),
+        f"manifest_{id_y}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_y]]),
+        "pair": pair,
+        "mode": tool_choice_mode,
+        "model": model or source,
+        "system_instruction": fingerprint_obj(DEFAULT_SYSTEM_INSTRUCTION),
+    }
+    export = build_export_bundle(
+        run_id=run_id,
+        scope="suite",
+        pair_label=pair,
+        source=source,
+        evidence_level="formal_contract_and_matrix",
+        decision=decision,
+        exit_code=exit_code,
+        counts=counts,
+        reasons=reasons,
+        input_fingerprints=fingerprints,
+        gateway_policy=policy,
+        case_results=cases,
+        observed_cases=len(cases),
+        total_scope_cases=expected_total_cases,
+        revision=REVISION,
+        created_at=created_at,
+        manifest_uri=f"data/manifests/{id_y}.json",
+    )
+    return SuiteResponse(
+        run_id=run_id,
+        source=source,  # type: ignore[arg-type]
+        scope="suite",
+        pair=pair,
+        model=model,
+        tool_choice_mode=tool_choice_mode,
+        summary=summary,
+        cases=cases,
+        reasons=reasons,
+        export=export,
+        created_at=created_at,
+        revision=REVISION,
     )
 
 
 def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
-    """App factory supporting clean unit-test dependency injection (MockTransport)."""
+    """App factory supporting Python-only dependency injection (never exposed via HTTP)."""
     app = FastAPI(
         title="ToolClash Enterprise Release Gate",
         description="Neuro-symbolic MCP & tool-contract drift release gate powered by Gemini 4 Interactions API.",
-        version="1.0.0",
+        version="1.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
     )
@@ -248,6 +452,17 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Any:
+        if request.method == "POST":
+            cl_hdr = request.headers.get("content-length")
+            if cl_hdr:
+                try:
+                    if int(cl_hdr) > MAX_HTTP_BODY_BYTES:
+                        return JSONResponse(
+                            status_code=413,
+                            content={"detail": f"Request body exceeds limit ({MAX_HTTP_BODY_BYTES} bytes)."},
+                        )
+                except ValueError:
+                    pass
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -282,11 +497,29 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 raise HTTPException(
                     status_code=429,
                     detail=(
-                        f"Shared daily Gemini API cap ({budget.cap} calls/day) reached. "
+                        f"Shared per-instance daily Gemini API cap ({budget.cap} calls/day) reached. "
                         "Provide your own key via X-Gemini-Api-Key header to bypass."
                     ),
                 )
         return clean_byok
+
+    def _account_captures(caps: list[CaptureResult], byok: str | None, reserved: int = 0) -> None:
+        budget: DailyCallBudget = app.state.daily_budget
+        verified = sum(1 for c in caps if c.status == "OK" and c.source == "live")
+        if verified:
+            budget.record_verified(verified)
+        if not byok:
+            actual_attempts = sum(max(0, c.attempt_count) for c in caps)
+            if reserved > 0:
+                delta = actual_attempts - reserved
+                if delta > 0:
+                    budget.record_extra_attempts(delta)
+                elif delta < 0:
+                    budget.refund(-delta)
+            else:
+                extra_retries = sum(max(0, c.attempt_count - 1) for c in caps)
+                if extra_retries:
+                    budget.record_extra_attempts(extra_retries)
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -307,33 +540,60 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         budget: DailyCallBudget = app.state.daily_budget
         return HealthzResponse(
             gemini_configured=gc.is_configured(),
-            model=gc.default_model if gc.is_configured() else gc.default_model,
+            verified_live_calls=budget.verified_live_calls,
+            model=gc.default_model,
             revision=REVISION,
             daily_calls_used=budget.used,
             daily_call_cap=budget.cap,
+            budget_scope="per_instance_memory",
         )
 
     @app.get("/api/bootstrap")
     async def bootstrap() -> dict[str, Any]:
         ab_cases = _evaluate_fixture_pair("AB")
         ac_cases = _evaluate_fixture_pair("AC")
+        ab_suite = _build_suite_response(
+            pair="AB",
+            cases=ab_cases,
+            source="authored_fixture",
+            tool_choice_mode="any",
+            model=None,
+            expected_total_cases=len(REQUESTS),
+        )
+        ac_suite = _build_suite_response(
+            pair="AC",
+            cases=ac_cases,
+            source="authored_fixture",
+            tool_choice_mode="any",
+            model=None,
+            expected_total_cases=len(REQUESTS),
+        )
+        diff_ab = compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["B"])
+        diff_ac = compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["C"])
+        breaks_ab = check_manifest_compatibility(CATALOG_SPECS["A"], CATALOG_SPECS["B"], artifact_uri="data/manifests/B.json")
+        breaks_ac = check_manifest_compatibility(CATALOG_SPECS["A"], CATALOG_SPECS["C"], artifact_uri="data/manifests/C.json")
         return {
             "revision": REVISION,
             "manifests": RAW_MANIFESTS,
             "requests": REQUESTS,
+            "domains": DOMAIN_PRESETS,
             "diffs": {
-                "AB": compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["B"]),
-                "AC": compute_manifest_diff(CATALOG_SPECS["A"], CATALOG_SPECS["C"]),
+                "AB": diff_ab,
+                "AC": diff_ac,
+            },
+            "migration_candidates": {
+                "AB": _build_migration_candidate(CATALOG_SPECS["A"], CATALOG_SPECS["B"], diff_ab, breaks_ab).model_dump(),
+                "AC": _build_migration_candidate(CATALOG_SPECS["A"], CATALOG_SPECS["C"], diff_ac, breaks_ac).model_dump(),
             },
             "fixtures": {
                 "AB": {
                     "cases": [c.model_dump() for c in ab_cases],
-                    "summary": _build_suite_summary(ab_cases).model_dump(),
+                    "summary": ab_suite.summary.model_dump(),
                     "gate": build_gate_report("AB", ab_cases, source="authored_fixture", revision=REVISION),
                 },
                 "AC": {
                     "cases": [c.model_dump() for c in ac_cases],
-                    "summary": _build_suite_summary(ac_cases).model_dump(),
+                    "summary": ac_suite.summary.model_dump(),
                     "gate": build_gate_report("AC", ac_cases, source="authored_fixture", revision=REVISION),
                 },
             },
@@ -368,6 +628,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 api_key=byok_key,
             ),
         )
+        _account_captures([cap_x, cap_y], byok_key)
         return evaluate_case(
             pair=pair,
             case=case,
@@ -377,6 +638,9 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
             capture_y=cap_y,
             tool_choice_mode=tool_choice_mode,
             revision=REVISION,
+            scope="single_case",
+            total_scope_cases=len(REQUESTS),
+            system_instruction=DEFAULT_SYSTEM_INSTRUCTION,
         )
 
     @app.post("/api/compare", response_model=CompareResponse)
@@ -389,6 +653,209 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=2)
         return await _run_live_compare(payload.case_id, payload.pair, payload.tool_choice_mode, byok)
 
+    @app.post("/api/explore", response_model=CompareResponse)
+    async def api_explore(
+        payload: ExploreRequest,
+        request: Request,
+        x_gemini_api_key: str | None = Header(default=None),
+    ) -> CompareResponse:
+        _enforce_rate_limit(request, "/api/compare", 15)
+        gc: GeminiClient = app.state.gemini_client
+        use_custom = payload.manifest_a is not None and payload.manifest_b is not None
+        if use_custom:
+            try:
+                specs_x = normalize_manifest(payload.manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+                specs_y = normalize_manifest(payload.manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+            except ManifestValidationError as exc:
+                raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+            pair_label: Any = "CUSTOM"
+            compat_breaks = check_manifest_compatibility(specs_x, specs_y, artifact_uri="candidate_manifest.json")
+        else:
+            eff_pair: PairId = "AC" if payload.pair == "AC" else "AB"
+            id_x, id_y = PAIR_CATALOGS[eff_pair]
+            specs_x = CATALOG_SPECS[id_x]
+            specs_y = CATALOG_SPECS[id_y]
+            pair_label = eff_pair
+            compat_breaks = check_manifest_compatibility(specs_x, specs_y, artifact_uri=f"data/manifests/{id_y}.json")
+
+        byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=2)
+        case = {
+            "id": "EXPLORE",
+            "title": "Exploratory request",
+            "language": "CUSTOM",
+            "language_label": "Exploratory",
+            "mode": "auto" if payload.expected_effect == "ABSTAIN" else payload.mode,
+            "intent": payload.expected_effect.lower(),
+            "expected_effect": payload.expected_effect,
+            "expected_tool": None if payload.expected_effect == "ABSTAIN" else (payload.expected_tool or None),
+            "target_arg": payload.target_arg or None,
+            "target_value": payload.target_value or None,
+            "prompt": payload.prompt,
+        }
+        cap_x, cap_y = await asyncio.gather(
+            gc.capture(
+                case["prompt"],
+                specs_x,
+                mode=case["mode"],
+                tool_choice_mode=payload.tool_choice_mode,
+                api_key=byok,
+            ),
+            gc.capture(
+                case["prompt"],
+                specs_y,
+                mode=case["mode"],
+                tool_choice_mode=payload.tool_choice_mode,
+                api_key=byok,
+            ),
+        )
+        _account_captures([cap_x, cap_y], byok)
+        return evaluate_case(
+            pair=pair_label,
+            case=case,
+            specs_x=specs_x,
+            specs_y=specs_y,
+            capture_x=cap_x,
+            capture_y=cap_y,
+            tool_choice_mode=payload.tool_choice_mode,
+            revision=REVISION,
+            scope="exploratory",
+            total_scope_cases=1,
+            system_instruction=DEFAULT_SYSTEM_INSTRUCTION,
+            compat_breaks=compat_breaks,
+        )
+
+    @app.post("/api/generate-regression", response_model=RegressionPackResponse)
+    async def api_generate_regression(
+        payload: GenerateRegressionRequest,
+        request: Request,
+    ) -> RegressionPackResponse:
+        _enforce_rate_limit(request, "/api/generate-regression", 30)
+        try:
+            pack = build_regression_pack(
+                case_id=payload.case_id,
+                prompt=payload.prompt,
+                expected_effect=payload.expected_effect,
+                expected_tool=payload.expected_tool or None,
+                target_arg=payload.target_arg or None,
+                target_value=payload.target_value or None,
+                mode=payload.mode,
+                tool_choice_mode=payload.tool_choice_mode,
+                manifest_a=payload.manifest_a,
+                manifest_b=payload.manifest_b,
+                capture_a=payload.capture_a,
+                capture_b=payload.capture_b,
+                captured_tool_name=payload.captured_tool_name,
+                captured_arguments=payload.captured_arguments,
+                label=payload.label,
+            )
+            return RegressionPackResponse.model_validate(pack)
+        except ManifestValidationError as exc:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+
+    @app.post("/api/retest-remediation", response_model=RetestRemediationResponse)
+    async def api_retest_remediation(
+        payload: RetestRemediationRequest,
+        request: Request,
+        x_gemini_api_key: str | None = Header(default=None),
+    ) -> RetestRemediationResponse:
+        _enforce_rate_limit(request, "/api/retest-remediation", 6)
+        clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
+        try:
+            specs_a = normalize_manifest(payload.manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+            specs_cand = normalize_manifest(payload.candidate_manifest, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+        except ManifestValidationError as exc:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+
+        diff_preview = compute_manifest_diff(specs_a, specs_cand)
+        is_identical = not diff_preview["added_tools"] and not diff_preview["removed_tools"] and not diff_preview["changed_tools"]
+        reserved = 0
+        if payload.run_live_probes and not is_identical:
+            clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=9)
+            reserved = 9 if not clean_byok else 0
+
+        cand_by_name = {t.name: t for t in specs_cand}
+        legacy_checks: list[dict[str, Any]] = []
+        all_legacy_valid = True
+        for ta in specs_a:
+            tb = cand_by_name.get(ta.name)
+            sample = synthesize_payload(ta.input_schema)
+            if tb is None:
+                all_legacy_valid = False
+                legacy_checks.append({"tool_name": ta.name, "payload": sample, "valid": False, "errors": ["Tool missing in candidate."]})
+            else:
+                ok, errs = validate_arguments(tb.input_schema, sample)
+                if not ok:
+                    all_legacy_valid = False
+                legacy_checks.append({"tool_name": ta.name, "payload": sample, "valid": ok, "errors": errs})
+
+        compat_breaks = check_manifest_compatibility(specs_a, specs_cand, artifact_uri="remediation_candidate.json")
+        audit = await audit_custom_manifests(
+            payload.manifest_a,
+            payload.candidate_manifest,
+            gemini_client=app.state.gemini_client,
+            run_live_probes=payload.run_live_probes,
+            tool_choice_mode=payload.tool_choice_mode,
+            api_key=clean_byok,
+            revision=REVISION,
+            artifact_uri="remediation_candidate.json",
+        )
+        if payload.run_live_probes and not is_identical:
+            caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
+            if audit.scan_capture is not None:
+                caps.append(audit.scan_capture)
+            _account_captures(caps, clean_byok, reserved=reserved)
+
+        has_contracts = all(
+            isinstance(t.metadata.get("effect_contract"), dict) and not t.metadata.get("effect_contract_invalid")
+            for t in (specs_a + specs_cand)
+        )
+        unverified_assumptions = [
+            "Server handler implementation is not inspected; x_effect_contract is treated as declared behavior only.",
+            "Dual-field conflict rejection (when both legacy and explicit parameters are supplied) must be enforced in server handler code.",
+        ]
+        if not payload.run_live_probes:
+            unverified_assumptions.append("No live Gemini behavioral probes were executed during this retest.")
+        if not has_contracts:
+            unverified_assumptions.append("One or more tools lack a valid x_effect_contract declaration.")
+
+        beh_status = (
+            "NOT_RUN"
+            if not payload.run_live_probes
+            else (
+                "INCOMPLETE"
+                if audit.status != "COMPLETED"
+                else (
+                    "FAIL"
+                    if (audit.counts and audit.counts.failed > 0)
+                    else ("UNVERIFIED_SEMANTICS" if not has_contracts else "PASS")
+                )
+            )
+        )
+        return RetestRemediationResponse(
+            decision=audit.decision,
+            exit_code=audit.exit_code,
+            schema_validation={
+                "candidate_schemas_valid": True,
+                "legacy_samples_valid": all_legacy_valid,
+                "legacy_checks": legacy_checks,
+            },
+            contract_compatibility={
+                "compatible": len(compat_breaks) == 0,
+                "break_count": len(compat_breaks),
+                "breaks": compat_breaks,
+            },
+            behavioral_verification={
+                "status": beh_status,
+                "live_probes_run": payload.run_live_probes,
+                "replay_count": len(audit.replays),
+                "failed_cells": audit.counts.failed if audit.counts else 0,
+                "forbidden_writes": audit.counts.forbidden_writes if audit.counts else 0,
+                "incomplete_cells": audit.counts.incomplete if audit.counts else 0,
+            },
+            unverified_assumptions=unverified_assumptions,
+            audit=audit,
+        )
+
     @app.post("/api/suite", response_model=SuiteResponse)
     async def api_suite(
         payload: SuiteRequest,
@@ -396,27 +863,19 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         x_gemini_api_key: str | None = Header(default=None),
     ) -> SuiteResponse:
         _enforce_rate_limit(request, "/api/suite", 3)
-        selected_ids = list(payload.case_ids) if payload.case_ids else [r["id"] for r in REQUESTS]
+        selected_ids = list(dict.fromkeys(payload.case_ids)) if payload.case_ids else [r["id"] for r in REQUESTS]
         byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=len(selected_ids) * 2)
-
-        sem = asyncio.Semaphore(4)
-
-        async def _run_one(cid: str) -> CompareResponse:
-            async with sem:
-                return await _run_live_compare(cid, payload.pair, payload.tool_choice_mode, byok)
-
-        results = await asyncio.gather(*(_run_one(cid) for cid in selected_ids))
-        summary = _build_suite_summary(results)
+        results = await asyncio.gather(
+            *(_run_live_compare(cid, payload.pair, payload.tool_choice_mode, byok) for cid in selected_ids)
+        )
         gc: GeminiClient = app.state.gemini_client
-        return SuiteResponse(
-            source="live",
+        return _build_suite_response(
             pair=payload.pair,
-            model=gc.default_model,
-            tool_choice_mode=payload.tool_choice_mode,
-            summary=summary,
             cases=results,
-            created_at=datetime.now(timezone.utc).isoformat(),
-            revision=REVISION,
+            source="live",
+            tool_choice_mode=payload.tool_choice_mode,
+            model=gc.default_model,
+            expected_total_cases=len(REQUESTS),
         )
 
     @app.post("/api/audit-custom")
@@ -427,9 +886,19 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
     ) -> Any:
         _enforce_rate_limit(request, "/api/audit-custom", 3)
         clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
-        if payload.run_live_probes:
-            # 1 semantic scan + 4 probes x 2 catalogs = 9 calls
+        try:
+            # Validate manifests BEFORE reserving daily Gemini budget!
+            tools_a = normalize_manifest(payload.manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+            tools_b = normalize_manifest(payload.manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+        except ManifestValidationError as exc:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+
+        diff_preview = compute_manifest_diff(tools_a, tools_b)
+        is_identical = not diff_preview["added_tools"] and not diff_preview["removed_tools"] and not diff_preview["changed_tools"]
+        reserved = 0
+        if payload.run_live_probes and not is_identical:
             clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=9)
+            reserved = 9 if not clean_byok else 0
         try:
             result = await audit_custom_manifests(
                 payload.manifest_a,
@@ -440,8 +909,17 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                 api_key=clean_byok,
                 revision=REVISION,
             )
+            if payload.run_live_probes and not is_identical:
+                caps: list[CaptureResult] = []
+                if result.scan_capture is not None:
+                    caps.append(result.scan_capture)
+                for rep in result.replays:
+                    caps.extend([rep.capture_a, rep.capture_b])
+                _account_captures(caps, clean_byok, reserved=reserved)
             return result.model_dump()
         except ManifestValidationError as exc:
+            if reserved:
+                app.state.daily_budget.refund(reserved)
             raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
 
     @app.post("/api/gate")
@@ -453,8 +931,18 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         _enforce_rate_limit(request, "/api/gate", 10)
         if payload.manifest_a is not None and payload.manifest_b is not None:
             clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
-            if payload.live:
+            try:
+                tools_a = normalize_manifest(payload.manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+                tools_b = normalize_manifest(payload.manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
+            except ManifestValidationError as exc:
+                raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+
+            diff_preview = compute_manifest_diff(tools_a, tools_b)
+            is_identical = not diff_preview["added_tools"] and not diff_preview["removed_tools"] and not diff_preview["changed_tools"]
+            reserved = 0
+            if payload.live and not is_identical:
                 clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=9)
+                reserved = 9 if not clean_byok else 0
             try:
                 audit = await audit_custom_manifests(
                     payload.manifest_a,
@@ -466,86 +954,78 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
                     revision=REVISION,
                 )
             except ManifestValidationError as exc:
+                if reserved:
+                    app.state.daily_budget.refund(reserved)
                 raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
 
-            critical_findings = [f for f in audit.findings if f.severity == "CRITICAL"]
-            diverged_replays = [r for r in audit.replays if r.diverged]
-            if audit.status == "UNVERIFIED":
-                decision = "UNVERIFIED"
-                exit_code = 1
-                policy = GatewayPolicy(
-                    require_version_pinning=True,
-                    blocked_routes=[],
-                    recommended_action="retry_live_verification",
-                )
-            elif critical_findings or diverged_replays:
-                decision = "HOLD"
-                exit_code = 2
-                policy = GatewayPolicy(
-                    require_version_pinning=True,
-                    blocked_routes=["A->B", "B->A"],
-                    recommended_action="pin_or_expand_contract",
-                )
-            else:
-                decision = "PASS_TESTED"
-                exit_code = 0
-                policy = GatewayPolicy(
-                    require_version_pinning=False,
-                    blocked_routes=[],
-                    recommended_action="allow_gradual_rollout",
-                )
+            if payload.live and not is_identical:
+                caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
+                if audit.scan_capture is not None:
+                    caps.append(audit.scan_capture)
+                _account_captures(caps, clean_byok, reserved=reserved)
 
-            pr_md = (
-                f"## ToolClash Custom Gate — `{decision}` (exit `{exit_code}`)\n\n"
-                f"**Verification Level:** `{audit.verification_level}`\n"
-                f"**Critical Findings:** {len(critical_findings)} | **Diverged Probe Replays:** {len(diverged_replays)}\n"
-            )
-            sarif_results = [
-                {
-                    "ruleId": "TC003",
-                    "level": "error" if f.severity == "CRITICAL" else "warning",
-                    "message": {"text": f"{f.tool_name}: {f.summary}"},
-                }
-                for f in audit.findings
-                if f.severity in ("CRITICAL", "HIGH")
-            ]
-            sarif = {
-                "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-                "version": "2.1.0",
-                "runs": [{"tool": {"driver": {"name": "ToolClash"}}, "results": sarif_results}],
-            }
+            # Reuse exact authoritative ExportBundle & decision from audit_custom_manifests!
+            assert audit.export is not None and audit.counts is not None
             return {
-                "decision": decision,
-                "exit_code": exit_code,
+                "run_id": audit.run_id,
+                "decision": audit.decision,
+                "exit_code": audit.exit_code,
                 "source": audit.scan_source,
+                "scope": "custom_manifest_gate",
                 "pair": "CUSTOM",
                 "verification_level": audit.verification_level,
-                "total_cells": len(audit.replays) * 2,
-                "passed": sum(1 for r in audit.replays if not r.diverged) * 2,
-                "failed": len(diverged_replays) * 2,
-                "forbidden_writes": len(critical_findings),
-                "incomplete": 1 if audit.status == "UNVERIFIED" else 0,
-                "gateway_policy": policy.model_dump(),
-                "pr_markdown": pr_md,
-                "sarif": sarif,
+                "total_cells": audit.counts.total_cells,
+                "passed": audit.counts.passed,
+                "failed": audit.counts.failed,
+                "forbidden_writes": audit.counts.forbidden_writes,
+                "structural_breaks": audit.counts.structural_breaks,
+                "blocked_by_pin": audit.counts.blocked_by_pin,
+                "incomplete": audit.counts.incomplete,
+                "untested": audit.counts.untested,
+                "counts": audit.counts.model_dump(),
+                "reasons": audit.reasons,
+                "gateway_policy": audit.export.gateway_policy.model_dump(),
+                "pr_markdown": audit.export.pr_markdown,
+                "sarif": audit.export.sarif,
+                "export": audit.export.model_dump(),
                 "created_at": audit.created_at,
                 "revision": REVISION,
             }
 
         assert payload.pair is not None
+        id_x, id_y = PAIR_CATALOGS[payload.pair]
+        fps = {
+            f"manifest_{id_x}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_x]]),
+            f"manifest_{id_y}": fingerprint_obj([t.model_dump() for t in CATALOG_SPECS[id_y]]),
+        }
         if payload.live:
             byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=len(REQUESTS) * 2)
-            sem = asyncio.Semaphore(4)
-
-            async def _run_one(cid: str) -> CompareResponse:
-                async with sem:
-                    return await _run_live_compare(cid, payload.pair, payload.tool_choice_mode, byok)  # type: ignore[arg-type]
-
-            cases = await asyncio.gather(*(_run_one(r["id"]) for r in REQUESTS))
-            return build_gate_report(payload.pair, cases, source="live", revision=REVISION)
+            cases = await asyncio.gather(
+                *(_run_live_compare(r["id"], payload.pair, payload.tool_choice_mode, byok) for r in REQUESTS)
+            )
+            gc: GeminiClient = app.state.gemini_client
+            return build_gate_report(
+                payload.pair,
+                cases,
+                source="live",
+                revision=REVISION,
+                expected_total_cases=len(REQUESTS),
+                manifest_fingerprints=fps,
+                tool_choice_mode=payload.tool_choice_mode,
+                model=gc.default_model,
+            )
 
         cases = _evaluate_fixture_pair(payload.pair)
-        return build_gate_report(payload.pair, cases, source="authored_fixture", revision=REVISION)
+        return build_gate_report(
+            payload.pair,
+            cases,
+            source="authored_fixture",
+            revision=REVISION,
+            expected_total_cases=len(REQUESTS),
+            manifest_fingerprints=fps,
+            tool_choice_mode="any",
+            model=None,
+        )
 
     return app
 

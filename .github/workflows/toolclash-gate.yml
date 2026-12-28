@@ -4,49 +4,81 @@ on:
   pull_request:
     paths:
       - "data/manifests/**"
-      - "examples/**"
       - "schemas.py"
       - "evaluator.py"
+      - "drift_auditor.py"
+      - "gemini_client.py"
+      - "main.py"
+      - "web/**"
+      - "static/**"
+      - "cli/**"
+      - "tests/**"
+      - "bundle.py"
+      - "Dockerfile"
+      - "requirements.txt"
+      - ".github/workflows/toolclash-gate.yml"
 
 permissions:
   contents: read
-  pull-requests: write
-  security-events: write
 
 jobs:
   toolclash-gate:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with full history for base/head diff
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run ToolClash Release Gate (Pair AC safe control)
-        id: gate_ac
-        run: python cli/toolclash_gate.py --pair AC --format markdown
-
-      - name: Run ToolClash Release Gate (Pair AB canary — expects HOLD exit 2)
-        id: gate_ab
-        continue-on-error: true
+      - name: Verify bundle matches source, JS syntax, and offline tests
         run: |
-          python cli/toolclash_gate.py --pair AB --format markdown --sarif-out toolclash.sarif > pr_comment.md
+          python bundle.py --check
+          node --check web/app.js
+          python -m unittest discover -s tests -v
 
-      - name: Upload SARIF to GitHub Code Scanning
+      - name: Assert built-in offline controls (AC=0, AB=2)
+        run: |
+          set +e
+          python cli/toolclash_gate.py --pair AC --format markdown > ac_control.md
+          AC_EXIT=$?
+          python cli/toolclash_gate.py --pair AB --format markdown --sarif-out ab_control.sarif > ab_control.md
+          AB_EXIT=$?
+          set -e
+          echo "AC control exit=$AC_EXIT (expected 0), AB canary control exit=$AB_EXIT (expected 2)"
+          test "$AC_EXIT" -eq 0
+          test "$AB_EXIT" -eq 2
+
+      - name: Evaluate actual PR manifest changes (blocks on HOLD=2 or UNVERIFIED=1)
+        run: |
+          python cli/toolclash_gate.py \
+            --git-diff "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" \
+            --manifest-glob "data/manifests/*.json" \
+            --format markdown \
+            --markdown-out pr_gate.md \
+            --sarif-out toolclash-pr.sarif
+
+      - name: Upload ToolClash gate artifacts
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: actions/upload-artifact@v4
         with:
-          sarif_file: toolclash.sarif
-
-      - name: Fail PR if release gate returned HOLD
-        if: steps.gate_ab.outcome == 'failure'
-        run: |
-          cat pr_comment.md
-          echo "ToolClash blocked rollout due to cross-catalog semantic drift."
-          exit 2
+          name: toolclash-gate-reports
+          path: |
+            ac_control.md
+            ab_control.md
+            ab_control.sarif
+            pr_gate.md
+            toolclash-pr.sarif
+          if-no-files-found: ignore

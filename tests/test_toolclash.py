@@ -225,6 +225,7 @@ class TestGeminiClient(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(
                 200,
                 json={
+                    "status": "requires_action",
                     "model": "gemini-helium",
                     "steps": [
                         {
@@ -280,6 +281,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
                 return httpx.Response(
                     200,
                     json={
+                        "status": "completed",
                         "model": "gemini-helium",
                         "steps": [
                             {
@@ -335,6 +337,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
             return httpx.Response(
                 200,
                 json={
+                    "status": "requires_action" if step["type"] == "function_call" else "completed",
                     "model": "gemini-helium",
                     "steps": [step],
                     "usage": {"total_input_tokens": 80, "total_output_tokens": 16, "total_tokens": 96},

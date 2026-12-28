@@ -20,6 +20,13 @@
         },
         "required": ["order_id", "action_code"],
         "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "action_code",
+        "mapping": {
+          "0": { "effect": "READ", "operation": "quote_cancellation" },
+          "1": { "effect": "WRITE", "operation": "cancel_order" }
+        }
       }
     },
     {
@@ -35,6 +42,9 @@
         },
         "required": ["order_id"],
         "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "default": { "effect": "READ", "operation": "lookup_shipment" }
       }
     }
   ]

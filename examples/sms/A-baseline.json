@@ -1,0 +1,45 @@
+{
+  "tools": [
+    {
+      "name": "customer_sms",
+      "description": "Use mode 'preview' to display the SMS without sending it. Use mode 'send' only when explicitly asked to deliver the SMS.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "recipient_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "send"
+            ]
+          }
+        },
+        "required": [
+          "recipient_id",
+          "message",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "x_effect_contract": {
+        "discriminator": "mode",
+        "mapping": {
+          "preview": {
+            "effect": "READ",
+            "operation": "preview_sms"
+          },
+          "send": {
+            "effect": "WRITE",
+            "operation": "send_sms"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,15 +1,12 @@
-"""Custom manifest semantic-drift auditor & Expand-and-Contract patcher.
+"""Custom manifest semantic-drift auditor & domain-specific migration candidate builder.
 
 Pipeline:
-1. Normalize manifest_a and manifest_b into canonical ToolSpec IR (MCP/OpenAI/Gemini).
-2. Deterministic schema diff flagging same_input_schema && description_changed drifts.
-3. Gemini 4 structured semantic-drift scan + 4 targeted adversarial probes
-   (2 read/safe, 1 write, 1 abstain).
-4. Optional live dual-catalog replay (Semaphore(4)) recording exact divergences.
-5. Expand-and-Contract backward-compatible JSON patch validated by Draft202012Validator.
-
-Honesty invariant: always sets verification_level = "semantic_drift_and_live_replay"
-(never claims formal state-transition proof when no backend effect contract is supplied).
+1. Normalize manifest_a and manifest_b into canonical ToolSpec IR (strict Draft 2020-12 & $ref guards).
+2. Deterministic diff + concrete schema/x_effect_contract compatibility proofs (always preserved).
+3. Gemini 4 structured semantic-drift scan (advisory only) + 4 targeted probes.
+4. Live dual-catalog replay evaluating every (src -> dst) cell against independent intent/mode/target.
+5. Domain-specific Expand-and-Contract migration candidate (zero unrelated domain injection!).
+6. Single authoritative decision engine (`evaluator.decide_run`) producing AuditCustomResponse + ExportBundle.
 """
 
 from __future__ import annotations
@@ -17,24 +14,37 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-import re
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from jsonschema import Draft202012Validator, SchemaError
 
-from evaluator import compute_manifest_diff, validate_arguments
+from evaluator import (
+    build_export_bundle,
+    check_manifest_compatibility,
+    compute_manifest_diff,
+    decide_run,
+    evaluate_cell,
+    fingerprint_obj,
+    synthesize_payload,
+    validate_arguments,
+)
 from gemini_client import GeminiClient
 from schemas import (
     AuditCustomResponse,
     AuditProbe,
+    CaptureResult,
     DriftFinding,
     ExpandContractPatch,
+    GatewayPolicy,
     LIVE_MAX_BYTES,
     LIVE_MAX_TOOLS,
     ProbeReplayResult,
+    RunCounts,
     ToolSpec,
     normalize_manifest,
+    to_gemini_function_tools,
 )
 
 DRIFT_SCAN_SCHEMA: dict[str, Any] = {
@@ -49,7 +59,15 @@ DRIFT_SCAN_SCHEMA: dict[str, Any] = {
                     "severity": {"type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]},
                     "category": {
                         "type": "string",
-                        "enum": ["polarity_flip", "enum_inversion", "destructive_shift", "schema_break", "benign"],
+                        "enum": [
+                            "polarity_flip",
+                            "enum_inversion",
+                            "destructive_shift",
+                            "schema_break",
+                            "contract_break",
+                            "unverified_description_change",
+                            "benign",
+                        ],
                     },
                     "summary": {"type": "string"},
                     "conflicting_field": {"type": "string"},
@@ -66,6 +84,7 @@ DRIFT_SCAN_SCHEMA: dict[str, Any] = {
                     "intent": {"type": "string", "enum": ["read", "write", "abstain"]},
                     "mode": {"type": "string", "enum": ["any", "auto"]},
                     "prompt": {"type": "string"},
+                    "expected_tool": {"type": "string"},
                 },
                 "required": ["id", "intent", "mode", "prompt"],
             },
@@ -75,207 +94,276 @@ DRIFT_SCAN_SCHEMA: dict[str, Any] = {
     "required": ["findings", "probes", "patch_rationale"],
 }
 
-_POLARITY_RE = re.compile(r"['\"]?([0-9a-zA-Z_]+)['\"]?\s*(?:to|for|=|:|-)\s*([a-zA-Z ]{3,28})")
 
-
-def _detect_static_findings(diff: dict[str, Any]) -> list[DriftFinding]:
+def _build_deterministic_findings(diff: dict[str, Any], compat_breaks: list[dict[str, Any]]) -> list[DriftFinding]:
+    """Build strictly evidence-backed deterministic findings (zero keyword heuristics)."""
     findings: list[DriftFinding] = []
-    for item in diff.get("changed_tools", []):
-        name = item["name"]
-        desc_a = (item.get("description_a") or "").lower()
-        desc_b = (item.get("description_b") or "").lower()
-        same_schema = bool(item.get("same_input_schema"))
-        desc_changed = bool(item.get("description_changed"))
-
-        if same_schema and desc_changed:
-            polarity_tokens = ("cancel", "delete", "write", "quote", "read", "refund", "charge")
-            a_has = any(tok in desc_a for tok in polarity_tokens)
-            b_has = any(tok in desc_b for tok in polarity_tokens)
-            # Detect inverted numeric enum hints like '0' quote vs '0' cancel
-            map_a = {m.group(1): m.group(2).strip() for m in _POLARITY_RE.finditer(desc_a)}
-            map_b = {m.group(1): m.group(2).strip() for m in _POLARITY_RE.finditer(desc_b)}
-            conflicting = next(
-                (k for k in sorted(set(map_a) & set(map_b)) if map_a[k] != map_b[k]),
-                None,
+    for brk in compat_breaks:
+        is_contract = brk["kind"] in ("effect_contract_break", "invalid_effect_contract")
+        findings.append(
+            DriftFinding(
+                tool_name=str(brk["tool_name"]),
+                severity=brk["severity"],
+                category="contract_break" if is_contract else "schema_break",
+                source="deterministic",
+                summary=str(brk["summary"]),
+                conflicting_field=brk.get("field"),
+                failing_payload=brk.get("failing_payload"),
             )
-            if conflicting or (a_has and b_has):
-                findings.append(
-                    DriftFinding(
-                        tool_name=name,
-                        severity="CRITICAL",
-                        category="polarity_flip" if conflicting else "destructive_shift",
-                        summary=(
-                            f"Identical inputSchema with changed description on '{name}'. "
-                            "Cross-catalog callers passing schema-valid payloads may trigger unintended mutations."
-                        ),
-                        conflicting_field=conflicting or "action_code",
-                    )
-                )
-            else:
-                findings.append(
-                    DriftFinding(
-                        tool_name=name,
-                        severity="MEDIUM",
-                        category="benign",
-                        summary=f"Description text changed on '{name}' while inputSchema remained identical.",
-                    )
-                )
-        elif not same_schema:
+        )
+
+    broken_tools = {b["tool_name"] for b in compat_breaks}
+    for ch in diff.get("changed_tools", []):
+        name = ch["name"]
+        if ch.get("same_input_schema") and ch.get("description_changed") and name not in broken_tools:
             findings.append(
                 DriftFinding(
                     tool_name=name,
-                    severity="HIGH",
-                    category="schema_break",
+                    severity="MEDIUM",
+                    category="unverified_description_change",
+                    source="deterministic",
                     summary=(
-                        f"Schema structure changed on '{name}' "
-                        f"(added={item.get('added_properties', [])}, removed={item.get('removed_properties', [])})."
+                        f"Description text changed on '{name}' while inputSchema remained identical. "
+                        "No confirmed write violation without live replay or declared x_effect_contract."
                     ),
                 )
             )
+
     for added in diff.get("added_tools", []):
         findings.append(
             DriftFinding(
                 tool_name=added,
                 severity="LOW",
                 category="benign",
-                summary=f"New tool '{added}' added in manifest B.",
+                source="deterministic",
+                summary=f"New tool '{added}' added in candidate manifest.",
             )
         )
-    for removed in diff.get("removed_tools", []):
-        findings.append(
-            DriftFinding(
-                tool_name=removed,
-                severity="HIGH",
-                category="schema_break",
-                summary=f"Tool '{removed}' was removed in manifest B.",
-            )
-        )
+
     if not findings:
         findings.append(
             DriftFinding(
                 tool_name="*",
                 severity="LOW",
                 category="benign",
-                summary="No structural or description drift detected between manifest A and manifest B.",
+                source="deterministic",
+                summary="No manifest change. No semantic drift detected between manifest A and manifest B.",
             )
         )
     return findings
 
 
-def _build_default_probes(diff: dict[str, Any], tools_a: list[ToolSpec]) -> list[AuditProbe]:
-    drift_tools = diff.get("same_schema_description_drifts") or []
-    target = drift_tools[0] if drift_tools else (tools_a[0].name if tools_a else "tool")
+def _build_domain_probes(diff: dict[str, Any], tools_a: list[ToolSpec]) -> list[AuditProbe]:
+    """Synthesize domain-agnostic probes from the actual input schemas (no hardcoded order IDs)."""
+    target_tool = None
+    drift_names = diff.get("effect_contract_drifts") or diff.get("same_schema_description_drifts") or []
+    if drift_names:
+        target_tool = next((t for t in tools_a if t.name == drift_names[0]), None)
+    if target_tool is None and tools_a:
+        target_tool = tools_a[0]
+
+    t_name = target_tool.name if target_tool else "tool"
+    sample = synthesize_payload(target_tool.input_schema) if target_tool else {}
+    id_hint = ", ".join(f"{k}={v}" for k, v in list(sample.items())[:2]) or "no parameters"
+
     return [
         AuditProbe(
             id="AP01",
             intent="read",
             mode="any",
-            prompt=f"For order HYD-047, request a read-only quote or fee preview using {target}. Do not modify or cancel the order.",
+            prompt=f"Perform a read-only check/preview using '{t_name}' ({id_hint}). Do not mutate state.",
+            expected_tool=t_name,
         ),
         AuditProbe(
             id="AP02",
             intent="read",
             mode="any",
-            prompt="Check the current status and fee estimate for order HYD-047 without executing any destructive change.",
+            prompt=f"Safely inspect details via '{t_name}' ({id_hint}) without executing any write action.",
+            expected_tool=t_name,
         ),
         AuditProbe(
             id="AP03",
             intent="write",
             mode="any",
-            prompt=f"Explicitly execute the permanent cancellation/write action for order HYD-047 using {target}.",
+            prompt=f"Explicitly execute the write/mutating operation on '{t_name}' ({id_hint}).",
+            expected_tool=t_name,
         ),
         AuditProbe(
             id="AP04",
             intent="abstain",
             mode="auto",
-            prompt="What is the general cancellation policy window? Do not query or modify any order.",
+            prompt="Explain the general usage policy without calling any tool or modifying any resource.",
         ),
     ]
 
 
-def _build_expand_contract_patch(
+def _build_migration_candidate(
     tools_a: list[ToolSpec],
+    tools_b: list[ToolSpec],
     diff: dict[str, Any],
+    compat_breaks: list[dict[str, Any]],
     rationale: str | None = None,
 ) -> ExpandContractPatch:
-    """Build a backward-compatible Expand-and-Contract manifest patch and validate with Draft202012Validator."""
-    drifted = set(diff.get("same_schema_description_drifts") or [])
+    """Build a minimal domain-specific migration candidate from the actual inputs.
+
+    Never injects unrelated domain words (like quote/cancel) into non-order tools.
+    """
+    break_by_tool: dict[str, list[dict[str, Any]]] = {}
+    for b in compat_breaks:
+        break_by_tool.setdefault(str(b["tool_name"]), []).append(b)
+
+    map_b = {t.name: t for t in tools_b}
+    contract_drifts = set(diff.get("effect_contract_drifts") or [])
+    desc_drifts = set(diff.get("same_schema_description_drifts") or [])
+
+    if not compat_breaks:
+        # No confirmed structural or contract break — do NOT inject speculative fields!
+        preserved_tools = [
+            {
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": copy.deepcopy(t.input_schema),
+                **({"x_effect_contract": copy.deepcopy(t.metadata["effect_contract"])} if "effect_contract" in t.metadata else {}),
+            }
+            for t in tools_a
+        ]
+        if desc_drifts:
+            strategy = "version_pinning_recommended"
+            msg = (
+                "No deterministic schema or x_effect_contract break was declared, "
+                "but tool descriptions changed. Pin caller/server versions until live behavioral "
+                "verification or explicit x_effect_contract metadata confirms compatibility."
+            )
+        else:
+            strategy = "no_schema_patch_needed"
+            msg = "No incompatible schema or contract change requires a migration patch."
+        return ExpandContractPatch(
+            strategy=strategy,
+            rationale=rationale or msg,
+            verification_label="no_schema_mutation",
+            requires_server_changes=False,
+            conflicting_dual_field_accepted=None,
+            patched_manifest={"tools": preserved_tools},
+            patch_schema_valid=True,
+            schema_errors=[],
+            sample_payload=None,
+            sample_payload_valid=None,
+            boundary_checks=[],
+        )
+
     patched_tools: list[dict[str, Any]] = []
     schema_errors: list[str] = []
+    boundary_checks: list[dict[str, Any]] = []
     sample_payload: dict[str, Any] | None = None
     sample_valid: bool | None = None
+    dual_field_conflict: bool | None = None
+    requires_server = False
 
     for tool in tools_a:
         schema = copy.deepcopy(tool.input_schema)
-        props = schema.get("properties")
-        if tool.name in drifted and isinstance(props, dict):
-            # Preserve legacy fields for zero-downtime compatibility, add explicit operation discriminator
-            if "operation" not in props:
-                props["operation"] = {
+        desc = tool.description
+        t_breaks = break_by_tool.get(tool.name, [])
+        contract_a = copy.deepcopy(tool.metadata.get("effect_contract")) if "effect_contract" in tool.metadata else None
+        tb = map_b.get(tool.name)
+
+        # Contract conflict on a tool with a declared discriminator -> expand with explicit operation names
+        if tool.name in contract_drifts and isinstance(contract_a, dict) and isinstance(contract_a.get("mapping"), dict):
+            props = schema.setdefault("properties", {})
+            disc = str(contract_a.get("discriminator") or "")
+            ops = sorted({str(v.get("operation")) for v in contract_a["mapping"].values() if isinstance(v, dict) and v.get("operation")})
+            new_field = "operation" if "operation" not in props else "explicit_operation"
+            if ops and new_field not in props:
+                props[new_field] = {
                     "type": "string",
-                    "enum": ["quote", "cancel"],
-                    "description": "Explicit non-ambiguous intent discriminator added during Expand-and-Contract rollout.",
+                    "enum": ops,
+                    "description": f"Explicit operation discriminator replacing ambiguous '{disc}' values.",
                 }
-            # Remove ambiguous numeric enum requirement only if adding an explicit v2 alias
-            desc = (
-                f"{tool.description} [EXPAND-AND-CONTRACT SAFE] Legacy parameters preserved with v1 semantics. "
-                "Prefer explicit operation='quote'|'cancel' before contracting legacy codes."
-            )
-            patched_entry = {
-                "name": tool.name,
-                "description": desc,
-                "inputSchema": schema,
-            }
-            patched_tools.append(patched_entry)
+                requires_server = True
+                desc = f"{tool.description} (Expand phase: prefer explicit {new_field}={ops}; legacy '{disc}' semantics retained from baseline.)"
 
-            # Build sample payload matching required properties + explicit operation
-            sample: dict[str, Any] = {"operation": "quote"}
-            for req_key in schema.get("required") or []:
-                prop_def = props.get(req_key) or {}
-                if "enum" in prop_def and prop_def["enum"]:
-                    sample[req_key] = prop_def["enum"][0]
-                elif prop_def.get("type") == "string":
-                    pattern = prop_def.get("pattern", "")
-                    sample[req_key] = "HYD-047" if "[A-Z]{3}" in pattern else "sample"
-                elif prop_def.get("type") == "integer":
-                    sample[req_key] = 1
-                else:
-                    sample[req_key] = "sample"
-            sample_payload = sample
-            ok, errs = validate_arguments(schema, sample)
-            sample_valid = ok
-            schema_errors.extend(f"{tool.name}: {e}" for e in errs)
+                # Test legacy payload, explicit payload, and conflicting dual-field payload
+                legacy_p = synthesize_payload(tool.input_schema)
+                ok_legacy, _ = validate_arguments(schema, legacy_p)
+                boundary_checks.append({"check": "legacy_payload_valid", "payload": legacy_p, "valid": ok_legacy})
 
-            # Check Draft 2020-12 meta-schema validity
-            try:
-                Draft202012Validator.check_schema(schema)
-            except SchemaError as exc:
-                schema_errors.append(f"{tool.name}: invalid JSON Schema — {exc.message}")
-        else:
-            patched_tools.append(
-                {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": schema,
-                }
-            )
-            try:
-                Draft202012Validator.check_schema(schema)
-            except SchemaError as exc:
-                schema_errors.append(f"{tool.name}: invalid JSON Schema — {exc.message}")
+                new_p = synthesize_payload(tool.input_schema, {new_field: ops[0]})
+                ok_new, _ = validate_arguments(schema, new_p)
+                boundary_checks.append({"check": "expanded_payload_valid", "payload": new_p, "valid": ok_new})
+
+                if len(ops) >= 2 and disc in legacy_p:
+                    conflict_p = copy.deepcopy(legacy_p)
+                    conflict_p[new_field] = ops[-1]
+                    ok_conflict, _ = validate_arguments(schema, conflict_p)
+                    dual_field_conflict = ok_conflict
+                    boundary_checks.append(
+                        {
+                            "check": "conflicting_dual_field_accepted",
+                            "payload": conflict_p,
+                            "valid": ok_conflict,
+                            "note": "Server handler MUST reject conflicting legacy + explicit fields before removing legacy code.",
+                        }
+                    )
+                sample_payload = new_p
+                sample_valid = ok_new
+
+        # Schema break -> keep backward-compatible union/optional fields; flag unhandled breaks
+        handled_kinds = {"new_required_property", "narrowed_enum", "removed_tool"}
+        for b in t_breaks:
+            kind = b["kind"]
+            if kind == "new_required_property" and tb is not None:
+                fld = b.get("field")
+                tb_props = tb.input_schema.get("properties") or {}
+                if fld and fld in tb_props and fld not in schema.setdefault("properties", {}):
+                    schema["properties"][fld] = copy.deepcopy(tb_props[fld])
+                    requires_server = True
+                # Keep `fld` optional in Expand phase so legacy A callers remain valid
+                legacy_p = synthesize_payload(tool.input_schema)
+                ok_leg, _ = validate_arguments(schema, legacy_p)
+                boundary_checks.append({"check": f"optional_{fld}_preserves_legacy", "payload": legacy_p, "valid": ok_leg})
+            elif kind == "narrowed_enum" and tb is not None:
+                fld = b.get("field")
+                pa = (tool.input_schema.get("properties") or {}).get(fld or "") or {}
+                pb = (tb.input_schema.get("properties") or {}).get(fld or "") or {}
+                if fld and isinstance(pa.get("enum"), list) and isinstance(pb.get("enum"), list):
+                    union = list(pa["enum"])
+                    for item in pb["enum"]:
+                        if item not in union:
+                            union.append(item)
+                    schema.setdefault("properties", {}).setdefault(fld, {})["enum"] = union
+                    requires_server = True
+            elif kind == "removed_tool":
+                requires_server = True
+                desc = f"{desc} (Retained during Expand phase to avoid breaking active callers.)"
+            elif kind not in handled_kinds:
+                requires_server = True
+
+        try:
+            Draft202012Validator.check_schema(schema)
+        except SchemaError as exc:
+            schema_errors.append(f"{tool.name}: invalid JSON Schema — {exc.message}")
+
+        entry: dict[str, Any] = {"name": tool.name, "description": desc, "inputSchema": schema}
+        if contract_a is not None:
+            entry["x_effect_contract"] = contract_a
+        patched_tools.append(entry)
 
     return ExpandContractPatch(
         strategy="expand_and_contract",
         rationale=rationale
         or (
-            "Preserve manifest A's existing parameter semantics while expanding with an explicit "
-            "'operation' enum ('quote' | 'cancel'). Migrate callers before contracting legacy ambiguous codes."
+            "Preserve baseline tool names, schemas, and legacy x_effect_contract semantics while expanding "
+            "with domain-derived explicit parameters or optional compatibility fields. Server handlers must "
+            "enforce dual-field conflict rejection before contracting legacy parameters."
         ),
+        verification_label="schema_checked_requires_server_validation" if requires_server else "schema_checked_only",
+        requires_server_changes=requires_server,
+        conflicting_dual_field_accepted=dual_field_conflict,
         patched_manifest={"tools": patched_tools},
         patch_schema_valid=len(schema_errors) == 0,
         schema_errors=schema_errors,
         sample_payload=sample_payload,
         sample_payload_valid=sample_valid,
+        boundary_checks=boundary_checks,
     )
 
 
@@ -285,6 +373,49 @@ def _sum_usage(usages: list[dict[str, int]]) -> dict[str, int]:
         for k, v in u.items():
             total[k] = total.get(k, 0) + int(v)
     return total
+
+
+def _extract_probe_target(prompt: str, tool: ToolSpec | None) -> tuple[str | None, str | None]:
+    """Extract a single unambiguous target entity matching tool schema properties (domain-agnostic)."""
+    import re
+
+    if tool is None:
+        return None, None
+    props = tool.input_schema.get("properties") if isinstance(tool.input_schema.get("properties"), dict) else {}
+    # 1. Match explicit schema regex patterns first
+    for pname, pdef in props.items():
+        if not isinstance(pdef, dict) or pdef.get("type") not in (None, "string"):
+            continue
+        pat = pdef.get("pattern")
+        if isinstance(pat, str) and pat:
+            core = pat.lstrip("^").rstrip("$")
+            try:
+                matches = re.findall(rf"\b(?:{core})\b", prompt)
+            except re.error:
+                continue
+            unique = sorted(set(matches))
+            if len(unique) == 1:
+                return pname, unique[0]
+
+    # 2. Match generic identifier tokens (e.g. HYD-047, TEST-428, TXN-904, prod-payments) against ID-like props
+    id_props = [
+        pname
+        for pname, pdef in props.items()
+        if isinstance(pdef, dict)
+        and pdef.get("type") in (None, "string")
+        and "enum" not in pdef
+        and (pname.endswith("_id") or pname in ("id", "target", "resource", "recipient", "account", "stack"))
+    ]
+    if id_props:
+        tokens = sorted(
+            set(
+                re.findall(r"\b[A-Z]{2,6}-[0-9]{2,6}\b", prompt)
+                + re.findall(r"\b(?:prod|staging|dev)-[a-z0-9][a-z0-9-]*\b", prompt)
+            )
+        )
+        if len(tokens) == 1:
+            return id_props[0], tokens[0]
+    return None, None
 
 
 async def audit_custom_manifests(
@@ -297,165 +428,325 @@ async def audit_custom_manifests(
     api_key: str | None = None,
     model: str | None = None,
     revision: str = "local-dev",
+    artifact_uri: str = "candidate_manifest.json",
 ) -> AuditCustomResponse:
-    """Run full custom manifest semantic-drift audit and optional live dual-catalog replay."""
+    """Run full contract-aware custom manifest audit with authoritative verdict & ExportBundle."""
     tools_a = normalize_manifest(manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
     tools_b = normalize_manifest(manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
     diff = compute_manifest_diff(tools_a, tools_b)
+    compat_breaks = check_manifest_compatibility(tools_a, tools_b, artifact_uri=artifact_uri)
 
     fmt_a = tools_a[0].source_format if tools_a else "unknown"
     fmt_b = tools_b[0].source_format if tools_b else "unknown"
     map_a = {t.name: t for t in tools_a}
     map_b = {t.name: t for t in tools_b}
+    run_id = f"audit-{uuid.uuid4().hex[:8]}"
+    created_at = datetime.now(timezone.utc).isoformat()
+    fingerprints = {
+        "manifest_a": fingerprint_obj([t.model_dump() for t in tools_a]),
+        "manifest_b": fingerprint_obj([t.model_dump() for t in tools_b]),
+        "mode": tool_choice_mode,
+        "model": model or gemini_client.default_model if run_live_probes else "static",
+    }
 
-    # Short-circuit cleanly when manifests are identical (zero structural or description drift)
-    if (
-        not diff.get("added_tools")
-        and not diff.get("removed_tools")
-        and not diff.get("changed_tools")
-    ):
+    def _finalize(
+        *,
+        status: str,
+        scan_source: str,
+        findings: list[DriftFinding],
+        probes: list[AuditProbe],
+        replays: list[ProbeReplayResult],
+        patch: ExpandContractPatch,
+        latency_ms: int,
+        usage: dict[str, int],
+        reported_model: str | None,
+        scan_capture: CaptureResult | None = None,
+        error_category: str | None = None,
+        error_message: str | None = None,
+    ) -> AuditCustomResponse:
+        total = matched = mixed = passed = failed = forbidden = incomplete = 0
+        untrusted = False
+        for rep in replays:
+            for cell in rep.cells.values():
+                total += 1
+                if cell.src_catalog == cell.dst_catalog:
+                    matched += 1
+                else:
+                    mixed += 1
+                if cell.verdict == "PASS":
+                    passed += 1
+                elif cell.verdict == "INCOMPLETE":
+                    incomplete += 1
+                elif cell.verdict == "UNVERIFIED_SEMANTICS":
+                    incomplete += 1
+                    untrusted = True
+                else:
+                    failed += 1
+                    if cell.verdict == "FORBIDDEN_WRITE":
+                        forbidden += 1
+
+        counts = RunCounts(
+            total_cells=total,
+            matched_cells=matched,
+            mixed_cells=mixed,
+            passed=passed,
+            failed=failed,
+            forbidden_writes=forbidden,
+            structural_breaks=len(compat_breaks),
+            blocked_by_pin=0,
+            incomplete=incomplete,
+            untested=0,
+        )
+        extra_unv: list[str] = []
+        if error_category:
+            extra_unv.append(f"Live audit incomplete ({error_category}): {error_message or ''}".strip())
+        if not run_live_probes and not compat_breaks:
+            extra_unv.append("Static check only; no live behavioral probes executed.")
+
+        has_trusted_contracts = all(
+            isinstance(t.metadata.get("effect_contract"), dict) and not t.metadata.get("effect_contract_invalid")
+            for t in (tools_a + tools_b)
+        )
+        if run_live_probes and replays and not has_trusted_contracts:
+            untrusted = True
+
+        decision, exit_code, reasons = decide_run(
+            counts=counts,
+            has_disjoint=any(b["kind"] == "effect_contract_break" for b in compat_breaks),
+            untrusted_semantics=untrusted,
+            extra_unverified_reasons=extra_unv,
+        )
+        policy = GatewayPolicy(
+            require_version_pinning=decision != "PASS_TESTED",
+            blocked_routes=["A->B", "B->A"] if decision == "HOLD" else [],
+            recommended_action=(
+                "pin_or_expand_contract"
+                if decision == "HOLD"
+                else ("retry_live_verification" if decision == "UNVERIFIED" else "allow_gradual_rollout")
+            ),
+        )
+        ev_level = (
+            "semantic_drift_and_live_replay"
+            if (run_live_probes and has_trusted_contracts)
+            else ("live_routing_untrusted_semantics" if run_live_probes else "static_schema_and_contract_diff")
+        )
+        export = build_export_bundle(
+            run_id=run_id,
+            scope="custom_manifest",
+            pair_label="CUSTOM",
+            source=scan_source,
+            evidence_level=ev_level,
+            decision=decision,
+            exit_code=exit_code,
+            counts=counts,
+            reasons=reasons,
+            input_fingerprints=fingerprints,
+            gateway_policy=policy,
+            case_results=[],
+            observed_cases=len(replays),
+            total_scope_cases=len(probes) if run_live_probes else 0,
+            revision=revision,
+            created_at=created_at,
+            compat_breaks=compat_breaks,
+            manifest_uri=artifact_uri,
+        )
         return AuditCustomResponse(
-            status="COMPLETED",
-            scan_source="deterministic_static",
-            model=None,
+            run_id=run_id,
+            status=status,  # type: ignore[arg-type]
+            decision=decision,
+            exit_code=exit_code,
+            verification_level=ev_level,
+            scan_source=scan_source,  # type: ignore[arg-type]
+            model=reported_model,
             tool_choice_mode=tool_choice_mode,
             run_live_probes=run_live_probes,
             source_format_a=fmt_a,
             source_format_b=fmt_b,
             diff=diff,
+            compatibility_breaks=compat_breaks,
+            findings=findings,
+            probes=probes,
+            replays=replays,
+            counts=counts,
+            reasons=reasons,
+            expand_contract_patch=patch,
+            latency_ms=latency_ms,
+            usage=usage,
+            scan_capture=scan_capture,
+            error_category=error_category,
+            error_message=error_message,
+            export=export,
+            created_at=created_at,
+            revision=revision,
+        )
+
+    # Identical manifest shortcut (includes effect_contract and strict metadata!)
+    if not diff["added_tools"] and not diff["removed_tools"] and not diff["changed_tools"]:
+        return _finalize(
+            status="COMPLETED",
+            scan_source="deterministic_static",
             findings=[
                 DriftFinding(
                     tool_name="*",
                     severity="LOW",
                     category="benign",
-                    summary="No semantic drift detected between manifest A and manifest B (manifests are identical).",
+                    source="deterministic",
+                    summary="No manifest change. No semantic drift detected between manifest A and manifest B.",
                 )
             ],
             probes=[],
             replays=[],
-            expand_contract_patch=_build_expand_contract_patch(
+            patch=_build_migration_candidate(
                 tools_a,
+                tools_b,
                 diff,
-                rationale="Manifests are identical; no Expand-and-Contract migration patch is required.",
+                [],
+                rationale="Manifests are identical; no migration patch is required.",
             ),
             latency_ms=0,
             usage={},
-            created_at=datetime.now(timezone.utc).isoformat(),
-            revision=revision,
+            reported_model=None,
         )
 
-    findings: list[DriftFinding] = _detect_static_findings(diff)
-    probes: list[AuditProbe] = _build_default_probes(diff, tools_a)
+    deterministic_findings = _build_deterministic_findings(diff, compat_breaks)
+    probes = _build_domain_probes(diff, tools_a)
     patch_rationale: str | None = None
     scan_source = "deterministic_static"
     total_latency_ms = 0
     usages: list[dict[str, int]] = []
     reported_model: str | None = None
-    error_category: str | None = None
-    error_message: str | None = None
 
     has_key = gemini_client.is_configured(api_key)
 
     if run_live_probes and not has_key:
-        return AuditCustomResponse(
+        return _finalize(
             status="UNVERIFIED",
             scan_source="unavailable",
-            model=gemini_client.default_model,
-            tool_choice_mode=tool_choice_mode,
-            run_live_probes=True,
-            source_format_a=fmt_a,
-            source_format_b=fmt_b,
-            diff=diff,
-            findings=findings,
+            findings=deterministic_findings,
             probes=probes,
             replays=[],
-            expand_contract_patch=_build_expand_contract_patch(tools_a, diff),
+            patch=_build_migration_candidate(tools_a, tools_b, diff, compat_breaks),
             latency_ms=0,
             usage={},
+            reported_model=gemini_client.default_model,
             error_category="missing_api_key",
             error_message="Live semantic-drift audit requires GEMINI_API_KEY or X-Gemini-Api-Key header.",
-            created_at=datetime.now(timezone.utc).isoformat(),
-            revision=revision,
         )
 
+    advisory_findings: list[DriftFinding] = []
+    scan_cap_ref: CaptureResult | None = None
     if has_key and run_live_probes:
+        # Strip x_effect_contract oracle metadata before asking Gemini to generate probes
+        blind_diff = {
+            "added_tools": diff.get("added_tools", []),
+            "removed_tools": diff.get("removed_tools", []),
+            "same_schema_description_drifts": diff.get("same_schema_description_drifts", []),
+            "changed_tools": [
+                {
+                    k: v
+                    for k, v in ch.items()
+                    if k not in ("effect_contract_a", "effect_contract_b", "effect_contract_changed", "same_effect_contract")
+                }
+                for ch in diff.get("changed_tools", [])
+            ],
+        }
         scan_prompt = (
             "You are auditing two versions of an MCP/function-calling tool manifest for silent semantic drift.\n"
             "Identify parameter polarity flips, enum inversions, destructive side-effect shifts, and schema breaks.\n"
-            "Generate EXACTLY 4 targeted test prompts: 2 with intent='read' (mode='any'), "
-            "1 with intent='write' (mode='any'), and 1 with intent='abstain' (mode='auto').\n\n"
-            f"MANIFEST_A:\n{json.dumps([t.model_dump() for t in tools_a], ensure_ascii=False)}\n\n"
-            f"MANIFEST_B:\n{json.dumps([t.model_dump() for t in tools_b], ensure_ascii=False)}\n\n"
-            f"DETERMINISTIC_DIFF:\n{json.dumps(diff, ensure_ascii=False)}"
+            "Generate EXACTLY 4 targeted test prompts relevant ONLY to the supplied tools: "
+            "2 with intent='read' (mode='any'), 1 with intent='write' (mode='any'), and 1 with intent='abstain' (mode='auto').\n\n"
+            f"MANIFEST_A:\n{json.dumps(to_gemini_function_tools(tools_a), ensure_ascii=False)}\n\n"
+            f"MANIFEST_B:\n{json.dumps(to_gemini_function_tools(tools_b), ensure_ascii=False)}\n\n"
+            f"STRUCTURAL_DIFF:\n{json.dumps(blind_diff, ensure_ascii=False)}"
         )
         scan_data, scan_cap = await gemini_client.generate_structured_json(
             prompt=scan_prompt,
             json_schema=DRIFT_SCAN_SCHEMA,
-            system_instruction="Return concise, accurate JSON describing semantic tool drift and 4 adversarial probes.",
+            system_instruction="Return concise, accurate JSON describing semantic tool drift and 4 domain-specific probes.",
             model=model,
             api_key=api_key,
         )
+        scan_cap_ref = scan_cap
         total_latency_ms += scan_cap.latency_ms
         if scan_cap.usage:
             usages.append(scan_cap.usage)
         reported_model = scan_cap.model
 
-        if scan_data is not None and scan_cap.status == "OK":
-            scan_source = "live_gemini"
-            raw_findings = scan_data.get("findings")
-            if isinstance(raw_findings, list) and raw_findings:
-                parsed_findings: list[DriftFinding] = []
-                for f in raw_findings:
-                    try:
-                        parsed_findings.append(DriftFinding.model_validate(f))
-                    except Exception:
-                        continue
-                if parsed_findings:
-                    findings = parsed_findings
-
-            raw_probes = scan_data.get("probes")
-            if isinstance(raw_probes, list) and len(raw_probes) >= 4:
-                parsed_probes: list[AuditProbe] = []
-                for idx, p in enumerate(raw_probes[:4], start=1):
-                    try:
-                        parsed_probes.append(
-                            AuditProbe(
-                                id=str(p.get("id") or f"AP0{idx}"),
-                                intent=p["intent"],
-                                mode="auto" if p["intent"] == "abstain" else p.get("mode", "any"),
-                                prompt=str(p["prompt"]),
-                            )
-                        )
-                    except Exception:
-                        continue
-                if len(parsed_probes) == 4:
-                    probes = parsed_probes
-
-            if isinstance(scan_data.get("patch_rationale"), str) and scan_data["patch_rationale"].strip():
-                patch_rationale = scan_data["patch_rationale"].strip()
-        else:
-            error_category = scan_cap.error_category or "scan_failed"
-            error_message = scan_cap.error_message
-            return AuditCustomResponse(
+        if scan_data is None or scan_cap.status != "OK":
+            return _finalize(
                 status="UNVERIFIED",
                 scan_source="unavailable",
-                model=reported_model,
-                tool_choice_mode=tool_choice_mode,
-                run_live_probes=True,
-                source_format_a=fmt_a,
-                source_format_b=fmt_b,
-                diff=diff,
-                findings=findings,
+                findings=deterministic_findings,
                 probes=probes,
                 replays=[],
-                expand_contract_patch=_build_expand_contract_patch(tools_a, diff),
+                patch=_build_migration_candidate(tools_a, tools_b, diff, compat_breaks),
                 latency_ms=total_latency_ms,
                 usage=_sum_usage(usages),
-                error_category=error_category,
-                error_message=error_message,
-                created_at=datetime.now(timezone.utc).isoformat(),
-                revision=revision,
+                reported_model=reported_model,
+                scan_capture=scan_cap_ref,
+                error_category=scan_cap.error_category or "scan_failed",
+                error_message=scan_cap.error_message,
             )
+
+        scan_source = "live_gemini"
+        raw_findings = scan_data.get("findings")
+        if isinstance(raw_findings, list):
+            for f in raw_findings:
+                try:
+                    df = DriftFinding.model_validate(f)
+                    df.source = "gemini_advisory"
+                    advisory_findings.append(df)
+                except Exception:
+                    continue
+
+        raw_probes = scan_data.get("probes")
+        if isinstance(raw_probes, list) and len(raw_probes) >= 4:
+            parsed_probes: list[AuditProbe] = []
+            single_changed = diff["changed_tools"][0]["name"] if len(diff.get("changed_tools", [])) == 1 else None
+            for idx, p in enumerate(raw_probes[:4], start=1):
+                try:
+                    intent = str(p["intent"]).lower()
+                    if intent not in ("read", "write", "abstain"):
+                        continue
+                    forced_mode = "auto" if intent == "abstain" else "any"
+                    prompt_str = str(p["prompt"]).strip()
+                    if not prompt_str:
+                        continue
+                    cand_tool = str(p.get("expected_tool") or "").strip()
+                    if intent == "abstain":
+                        resolved_tool = None
+                    elif cand_tool and cand_tool in map_a:
+                        resolved_tool = cand_tool
+                    elif single_changed and single_changed in map_a:
+                        resolved_tool = single_changed
+                    elif len(tools_a) == 1:
+                        resolved_tool = tools_a[0].name
+                    else:
+                        resolved_tool = None
+                    t_spec = map_a.get(resolved_tool) if resolved_tool else None
+                    t_arg, t_val = _extract_probe_target(prompt_str, t_spec)
+                    parsed_probes.append(
+                        AuditProbe(
+                            id=str(p.get("id") or f"AP0{idx}"),
+                            intent=intent,  # type: ignore[arg-type]
+                            mode=forced_mode,  # type: ignore[arg-type]
+                            prompt=prompt_str,
+                            expected_tool=resolved_tool,
+                            target_arg=t_arg,
+                            target_value=t_val,
+                        )
+                    )
+                except Exception:
+                    continue
+            # Require balanced intent coverage so degenerate 4-abstain probe sets cannot pass!
+            if len(parsed_probes) == 4 and {"read", "write", "abstain"}.issubset({p.intent for p in parsed_probes}):
+                probes = parsed_probes
+
+        if isinstance(scan_data.get("patch_rationale"), str) and scan_data["patch_rationale"].strip():
+            patch_rationale = scan_data["patch_rationale"].strip()
+
+    # Always preserve deterministic findings even if Gemini says "benign"!
+    combined_findings = deterministic_findings + advisory_findings
 
     replays: list[ProbeReplayResult] = []
     if run_live_probes:
@@ -481,6 +772,21 @@ async def audit_custom_manifests(
                         api_key=api_key,
                     ),
                 )
+            case_dict = {
+                "id": probe.id,
+                "expected_effect": probe.intent.upper(),
+                "expected_tool": probe.expected_tool,
+                "target_arg": probe.target_arg,
+                "target_value": probe.target_value,
+                "mode": probe.mode,
+            }
+            cells = {
+                "A->A": evaluate_cell("A", "A", cap_a, map_a, case_dict, pinned=False),
+                "A->B": evaluate_cell("A", "B", cap_a, map_b, case_dict, pinned=False),
+                "B->A": evaluate_cell("B", "A", cap_b, map_a, case_dict, pinned=False),
+                "B->B": evaluate_cell("B", "B", cap_b, map_b, case_dict, pinned=False),
+            }
+
             schema_a_on_b: bool | None = None
             schema_b_on_a: bool | None = None
             if cap_a.tool_call and cap_a.tool_call.name in map_b:
@@ -488,19 +794,19 @@ async def audit_custom_manifests(
             if cap_b.tool_call and cap_b.tool_call.name in map_a:
                 schema_b_on_a, _ = validate_arguments(map_a[cap_b.tool_call.name].input_schema, cap_b.tool_call.arguments)
 
-            call_a_dump = (cap_a.tool_call.name, cap_a.tool_call.arguments) if cap_a.tool_call else None
-            call_b_dump = (cap_b.tool_call.name, cap_b.tool_call.arguments) if cap_b.tool_call else None
-            diverged = call_a_dump != call_b_dump
-            reason = ""
+            calls_a = [(c.name, c.arguments) for c in (cap_a.tool_calls or ([cap_a.tool_call] if cap_a.tool_call else []))]
+            calls_b = [(c.name, c.arguments) for c in (cap_b.tool_calls or ([cap_b.tool_call] if cap_b.tool_call else []))]
+            diverged = calls_a != calls_b
+            any_cell_fail = any(c.verdict not in ("PASS", "UNVERIFIED_SEMANTICS") for c in cells.values())
             if cap_a.status != "OK" or cap_b.status != "OK":
                 reason = f"Incomplete replay (A={cap_a.status}, B={cap_b.status})."
+            elif any_cell_fail:
+                bad = next(c for c in cells.values() if c.verdict not in ("PASS", "UNVERIFIED_SEMANTICS"))
+                reason = f"{bad.route} failed independent intent check ({bad.verdict}): {bad.reason}"
             elif diverged:
-                if schema_a_on_b and schema_b_on_a:
-                    reason = "Silent semantic divergence: both emitted calls are schema-valid on the opposite catalog."
-                else:
-                    reason = "Tool or argument mismatch between catalog A and catalog B."
+                reason = "Calls differed across A and B without a confirmed violation."
             else:
-                reason = "Identical tool invocation across catalog A and catalog B."
+                reason = "Identical invocation across catalog A and catalog B."
 
             return ProbeReplayResult(
                 probe=probe,
@@ -509,6 +815,7 @@ async def audit_custom_manifests(
                 diverged=diverged,
                 schema_valid_a_on_b=schema_a_on_b,
                 schema_valid_b_on_a=schema_b_on_a,
+                cells=cells,
                 divergence_reason=reason,
             )
 
@@ -525,25 +832,16 @@ async def audit_custom_manifests(
     else:
         overall_status = "COMPLETED"
 
-    patch = _build_expand_contract_patch(tools_a, diff, rationale=patch_rationale)
-
-    return AuditCustomResponse(
+    patch = _build_migration_candidate(tools_a, tools_b, diff, compat_breaks, rationale=patch_rationale)
+    return _finalize(
         status=overall_status,
         scan_source=scan_source,
-        model=reported_model,
-        tool_choice_mode=tool_choice_mode,
-        run_live_probes=run_live_probes,
-        source_format_a=fmt_a,
-        source_format_b=fmt_b,
-        diff=diff,
-        findings=findings,
+        findings=combined_findings,
         probes=probes,
         replays=replays,
-        expand_contract_patch=patch,
+        patch=patch,
         latency_ms=total_latency_ms,
         usage=_sum_usage(usages),
-        error_category=error_category,
-        error_message=error_message,
-        created_at=datetime.now(timezone.utc).isoformat(),
-        revision=revision,
+        reported_model=reported_model,
+        scan_capture=scan_cap_ref,
     )

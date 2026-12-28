@@ -14,10 +14,10 @@ RUN python bundle.py
 
 RUN addgroup --system --gid 65532 toolclash && \
     adduser --system --uid 65532 --gid 65532 --no-create-home toolclash && \
-    chown -R 65532:65532 /app
+    chmod -R a+rX /app
 
 USER 65532:65532
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
