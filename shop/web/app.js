@@ -217,6 +217,8 @@
   }
 
   async function switchVersion(ver) {
+    state.handlerVersion = ver;
+    renderVersion();
     try {
       const data = await apiJson("/api/version", {
         method: "POST",

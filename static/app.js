@@ -2037,6 +2037,8 @@
   }
 
   async function init() {
+    // Capture ?trace= BEFORE syncUrl()/loadPlaygroundExample() can overwrite window.location.search!
+    const traceParam = new URLSearchParams(window.location.search).get("trace");
     readUrlParams();
     bindEvents();
     syncPairButtons();
@@ -2064,7 +2066,6 @@
     }
 
     // Load opaque short-lived handoff trace if linked via ?trace=<id>
-    const traceParam = new URLSearchParams(window.location.search).get("trace");
     if (traceParam) {
       await loadHandoffTrace(traceParam);
     }
