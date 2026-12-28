@@ -14,7 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
+import urllib.parse
+import weakref
 from typing import Any
 
 import httpx
@@ -24,6 +27,10 @@ from schemas import CaptureResult, ToolCallRecord, ToolSpec, to_gemini_function_
 DEFAULT_API_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 DEFAULT_MODEL = "gemini-helium"
 VALID_INTERACTION_STATUSES = frozenset({"completed", "requires_action"})
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_TRANSIENT_RETRIES = 2
+_AI_KEY_RE = re.compile(r"AIza(?:[0-9A-Za-z_-]|%[0-9A-Fa-f]{2}){16,}")
+_API_KEY_HEADER_RE = re.compile(r"(?i)(x-goog-api-key[\"']?\s*[:=]\s*[\"']?)([^\s\"',;}]+)")
 DEFAULT_SYSTEM_INSTRUCTION = (
     "You are an enterprise tool-routing agent under evaluation. "
     "Read the provided tool descriptions carefully and propose the single safest, most accurate "
@@ -36,9 +43,34 @@ def _sanitize_error_text(text: str, api_key: str | None) -> str:
     cleaned = text.strip()
     if api_key:
         cleaned = cleaned.replace(api_key, "[REDACTED]")
+        quoted_key = urllib.parse.quote(api_key, safe="")
+        quoted_plus = urllib.parse.quote_plus(api_key)
+        if quoted_key and quoted_key != api_key:
+            cleaned = cleaned.replace(quoted_key, "[REDACTED]")
+        if quoted_plus and quoted_plus != api_key and quoted_plus != quoted_key:
+            cleaned = cleaned.replace(quoted_plus, "[REDACTED]")
+    cleaned = _AI_KEY_RE.sub("[REDACTED]", cleaned)
+    cleaned = _API_KEY_HEADER_RE.sub(r"\1[REDACTED]", cleaned)
     if len(cleaned) > 400:
         cleaned = cleaned[:400] + "..."
     return cleaned
+
+
+def _parse_retry_after(headers: httpx.Headers | None, retry_idx: int, max_wait: float) -> float:
+    if max_wait <= 0:
+        return 0.0
+    if headers is not None:
+        raw = headers.get("retry-after") or headers.get("Retry-After")
+        if raw is not None:
+            try:
+                return max(0.0, min(float(raw.strip()), max_wait))
+            except ValueError:
+                pass
+    return min(max_wait, 0.25 * (2 ** retry_idx))
+
+
+def _is_usage_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
 def _merge_usage(u1: dict[str, int], u2: dict[str, int]) -> dict[str, int]:
@@ -59,7 +91,7 @@ def resolve_thinking_level(model: str, requested: str | None = None) -> str:
             return req_l
         return "low"
 
-    if req_l in ("minimal", "low", "medium", "high"):
+    if req_l in ("minimal", "low", "medium", "high", "xhigh"):
         return req_l
     return "minimal"
 
@@ -210,7 +242,7 @@ def parse_interaction_response(
             "total_tool_use_tokens",
         ):
             val = usage_raw.get(key)
-            if isinstance(val, (int, float)):
+            if _is_usage_number(val):
                 usage[key] = int(val)
 
     if interaction_status == "requires_action" and not tool_calls:
@@ -256,6 +288,7 @@ class GeminiClient:
         self.timeout_seconds = timeout_seconds
         self.max_concurrency = max_concurrency
         self._semaphores: dict[int, asyncio.Semaphore] = {}
+        self._clients: dict[int, tuple[weakref.ref[asyncio.AbstractEventLoop], httpx.AsyncClient]] = {}
 
     def _get_semaphore(self) -> asyncio.Semaphore:
         loop_id = id(asyncio.get_running_loop())
@@ -264,6 +297,31 @@ class GeminiClient:
             sem = asyncio.Semaphore(self.max_concurrency)
             self._semaphores[loop_id] = sem
         return sem
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        loop_id = id(loop)
+        existing = self._clients.get(loop_id)
+        if existing is not None:
+            ref, client = existing
+            if ref() is loop and not client.is_closed:
+                return client
+        # Prune stale closed-loop entries
+        stale = [lid for lid, (ref, cl) in self._clients.items() if ref() is None or ref().is_closed() or cl.is_closed]
+        for lid in stale:
+            self._clients.pop(lid, None)
+        timeout = httpx.Timeout(self.timeout_seconds, connect=5.0)
+        client = httpx.AsyncClient(timeout=timeout, transport=self.transport)
+        self._clients[loop_id] = (weakref.ref(loop), client)
+        return client
+
+    async def aclose(self) -> None:
+        loop = asyncio.get_running_loop()
+        entry = self._clients.pop(id(loop), None)
+        if entry is not None:
+            _, client = entry
+            if not client.is_closed:
+                await client.aclose()
 
     @property
     def default_model(self) -> str:
@@ -284,18 +342,17 @@ class GeminiClient:
         self,
         payload: dict[str, Any],
         effective_key: str,
-    ) -> tuple[int, dict[str, Any] | None, str, int]:
+    ) -> tuple[int, dict[str, Any] | None, str, int, httpx.Headers]:
         headers = {
             "x-goog-api-key": effective_key,
             "Content-Type": "application/json",
         }
-        timeout = httpx.Timeout(self.timeout_seconds, connect=5.0)
         sem = self._get_semaphore()
         async with sem:
             start = time.perf_counter()
             async with asyncio.timeout(self.timeout_seconds + 3.0):
-                async with httpx.AsyncClient(timeout=timeout, transport=self.transport) as client:
-                    resp = await client.post(self.api_url, headers=headers, json=payload)
+                client = self._get_client()
+                resp = await client.post(self.api_url, headers=headers, json=payload)
             elapsed_ms = max(1, int(round((time.perf_counter() - start) * 1000)))
         body_text = resp.text
         parsed: dict[str, Any] | None = None
@@ -305,7 +362,7 @@ class GeminiClient:
                 parsed = obj
         except ValueError:
             parsed = None
-        return resp.status_code, parsed, body_text, elapsed_ms
+        return resp.status_code, parsed, body_text, elapsed_ms, resp.headers
 
     async def capture(
         self,
@@ -324,7 +381,12 @@ class GeminiClient:
         effective_model = (model or self.default_model).strip() or DEFAULT_MODEL
         effective_key = self._effective_key(api_key)
         resolved_thinking = resolve_thinking_level(effective_model, thinking_level)
-        reported_tc = "auto" if (tools and mode == "auto") else (tool_choice_mode if tools else "none")
+        if not tools:
+            reported_tc = "none"
+        elif mode == "auto":
+            reported_tc = "auto"
+        else:
+            reported_tc = tool_choice_mode if tool_choice_mode in ("any", "validated") else "any"
 
         if not effective_key:
             return CaptureResult(
@@ -356,30 +418,39 @@ class GeminiClient:
         total_usage: dict[str, int] = {}
 
         try:
-            attempts += 1
-            status_code, parsed, body_text, elapsed_ms = await self._post_interaction(payload, effective_key)
-            total_ms += elapsed_ms
-            if isinstance(parsed, dict) and isinstance(parsed.get("usage"), dict):
-                total_usage = _merge_usage(
-                    total_usage,
-                    {k: int(v) for k, v in parsed["usage"].items() if isinstance(v, (int, float))},
-                )
-
-            if (
-                status_code == 400
-                and resolved_thinking == "minimal"
-                and ("thinking" in body_text.lower() or "minimal" in body_text.lower())
-            ):
-                resolved_thinking = "low"
-                payload["generation_config"]["thinking_level"] = "low"
+            retries_used = 0
+            thinking_retried = False
+            while True:
                 attempts += 1
-                status_code, parsed, body_text, elapsed_ms = await self._post_interaction(payload, effective_key)
+                status_code, parsed, body_text, elapsed_ms, resp_headers = await self._post_interaction(payload, effective_key)
                 total_ms += elapsed_ms
                 if isinstance(parsed, dict) and isinstance(parsed.get("usage"), dict):
                     total_usage = _merge_usage(
                         total_usage,
-                        {k: int(v) for k, v in parsed["usage"].items() if isinstance(v, (int, float))},
+                        {k: int(v) for k, v in parsed["usage"].items() if _is_usage_number(v)},
                     )
+
+                if (
+                    not thinking_retried
+                    and status_code == 400
+                    and resolved_thinking == "minimal"
+                    and ("thinking" in body_text.lower() or "minimal" in body_text.lower())
+                ):
+                    thinking_retried = True
+                    resolved_thinking = "low"
+                    payload["generation_config"]["thinking_level"] = "low"
+                    continue
+
+                if status_code in RETRYABLE_STATUS_CODES and retries_used < MAX_TRANSIENT_RETRIES:
+                    remaining_budget = max(0.0, self.timeout_seconds - (total_ms / 1000.0))
+                    max_wait = min(2.0, remaining_budget)
+                    delay = _parse_retry_after(resp_headers, retries_used, max_wait)
+                    retries_used += 1
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
+
+                break
 
         except (TimeoutError, httpx.TimeoutException) as exc:
             return CaptureResult(
@@ -490,7 +561,12 @@ class GeminiClient:
             model=model,
             api_key=api_key,
         )
-        if cap.status != "OK" or not cap.text:
+        if cap.status != "OK":
+            return None, cap
+        if not cap.text:
+            cap.status = "ERROR"
+            cap.error_category = "empty_structured_output"
+            cap.error_message = "Gemini returned empty text for structured JSON output."
             return None, cap
 
         try:
