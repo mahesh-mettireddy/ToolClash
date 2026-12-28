@@ -28,14 +28,18 @@ def _sha8(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:8]
 
 
+def _read_lf_bytes(path: Path) -> bytes:
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
 def _render_outputs() -> tuple[bytes, bytes, bytes, dict[str, str]]:
     for name in ("index.html", "styles.css", "app.js"):
         if not (WEB_DIR / name).exists():
             raise FileNotFoundError(f"Missing frontend source file: {WEB_DIR / name}")
 
-    css_bytes = (WEB_DIR / "styles.css").read_bytes()
-    js_bytes = (WEB_DIR / "app.js").read_bytes()
-    html_text = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    css_bytes = _read_lf_bytes(WEB_DIR / "styles.css")
+    js_bytes = _read_lf_bytes(WEB_DIR / "app.js")
+    html_text = _read_lf_bytes(WEB_DIR / "index.html").decode("utf-8")
 
     if INLINE_SCRIPT_RE.search(html_text):
         raise ValueError("CSP violation: inline <script> detected in web/index.html")
@@ -87,7 +91,7 @@ def check() -> int:
     mismatches: list[str] = []
     for name, content in expected.items():
         path = STATIC_DIR / name
-        if not path.exists() or path.read_bytes() != content:
+        if not path.exists() or _read_lf_bytes(path) != content:
             mismatches.append(name)
     if mismatches:
         print(f"Bundle check FAILED — out of sync: {', '.join(mismatches)}", file=sys.stderr)
