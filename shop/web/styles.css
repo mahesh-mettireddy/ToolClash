@@ -304,7 +304,9 @@ h1, h2, p { margin: 0; }
   font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
+  white-space: nowrap;
 }
+.replay-table td:nth-child(-n+4) { white-space: nowrap; }
 .replay-table tr.row-bad td { background: var(--hold-bg); color: var(--hold-ink); }
 .replay-table tr.row-good td { background: var(--pass-bg); color: var(--pass-ink); }
 .replay-conflict-note {

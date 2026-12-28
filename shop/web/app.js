@@ -53,6 +53,7 @@
       b.disabled = busy;
     });
     $("replay-versions-btn").disabled = busy || state.replayBusy || !state.lastTrace;
+    $("analyze-btn").disabled = busy || !state.lastTrace;
   }
 
   function pulseCart(isBad) {

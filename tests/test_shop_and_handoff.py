@@ -174,6 +174,8 @@ class TestShopAndHandoff(unittest.TestCase):
         self.assertIsNone(re.search(r"""\bstyle\s*=\s*["']""", html, re.I))
         self.assertIsNone(re.search(r"""\bon[a-z]+\s*=\s*["']""", html, re.I))
         self.assertIsNone(re.search(r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|\beval\s*\(", js))
+        # Ensure Analyze button is always re-enabled when setMutating(false) finishes after /api/chat
+        self.assertIn('$("analyze-btn").disabled = busy || !state.lastTrace;', js)
 
     def test_infer_expected_effect_and_extract_sku(self) -> None:
         # Read cues with negated write should be READ (not UNKNOWN)
