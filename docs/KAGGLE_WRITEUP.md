@@ -2,7 +2,7 @@
 
 **Event:** Gemini 4 Sprints — Hyderabad Edition  
 **Track:** Gemini 4 Sprints / Open-Innovation & AI for India  
-**Live Cloud Run URL:** `[TBD — Live Cloud Run URL]`  
+**Live Cloud Run URL:** https://toolclash-qloa43tc7a-el.a.run.app  
 **Demo Video URL:** `[TBD — Demo Video URL]`  
 **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
 
@@ -76,4 +76,4 @@ Verified live against `gemini-helium` (`store=false`, zero fixtures substituted)
 - **Independent Review:** Audited with blind Elephant–Goldfish design critique plus a 5-persona LLM Council (DeepMind AI Eval Engineer, GCP FDE, Product Designer/A11y, Production Reliability Engineer, Skeptical Hackathon Judge). Key fixes verified include `413` body-size limits, array-indexed `$ref` and deep-cycle handling, pre-validation budget refunding, standalone regression generation, Custom-editor BYO prompt bridging, and accessible desktop/mobile layouts (`0` console/CSP/JS errors).
 - **Shared-Wi-Fi & Cloud Run Ready:** Non-root `Dockerfile` (`exec uvicorn`, read-only `/app`, `K_REVISION`, rightmost `X-Forwarded-For` behind `K_SERVICE`/`TRUST_PROXY_HEADERS=1`), configurable per-IP limits (`RATE_LIMIT_COMPARE=30`, `RATE_LIMIT_SUITE=10`, `RATE_LIMIT_AUDIT=10`, `RATE_LIMIT_GATE=20`), and per-instance `DAILY_CALL_CAP=250` (bypassed by `X-Gemini-Api-Key`).
 - **60-Second Async Judge Path:** A compact 4-step **Demo Path** strip at the top of the UI walks straight through: `1. P01 Validated Inversion` → `2. Pin Versions` → `3. P05 Telugu` → `4. A->C Safe & Custom Audit`.
-- **Honest Limits:** Formal proofs certify declared `x_effect_contract` mappings rather than hidden server code. Rate limits and daily budgets are per-instance in memory (use Cloud Armor / API Gateway for multi-replica global quotas). Local execution is fully verified; Cloud Run deployment awaits an authorized GCP project.
+- **Honest Limits:** Formal proofs certify declared `x_effect_contract` mappings rather than hidden server code. Rate limits and daily budgets are per-instance in memory (use Cloud Armor / API Gateway for multi-replica global quotas). Live on Cloud Run (`toolclash-00002-llz`, `asia-south1`, `min-instances=0`, `max-instances=2`) with `GEMINI_API_KEY` stored in Secret Manager.

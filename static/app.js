@@ -278,7 +278,7 @@
     const dot = document.getElementById("health-dot");
     const txt = document.getElementById("health-text");
     try {
-      const resp = await fetch("/healthz");
+      const resp = await fetch("/api/health");
       const data = await resp.json();
       const configured = Boolean(data.gemini_configured || state.byokKey);
       if (configured) {

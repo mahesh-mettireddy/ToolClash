@@ -2,7 +2,7 @@
 
 > **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a fee quote silently flipping into a cancellation or SMS send—by proving contract mismatches and replaying Gemini function calls without ever executing a real tool.**
 
-- **Live Cloud Run URL:** `[TBD — Live Cloud Run URL]`
+- **Live Cloud Run URL:** https://toolclash-qloa43tc7a-el.a.run.app
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
 
@@ -89,7 +89,7 @@ Run the standalone SMS regression script directly:
 
 | Method & Path | Purpose |
 | --- | --- |
-| `GET /healthz` | Model name, `gemini_configured`, `verified_live_calls`, per-instance daily call usage/cap |
+| `GET /api/health` (`/healthz` local alias) | Model name, `gemini_configured`, `verified_live_calls`, per-instance daily call usage/cap (use `/api/health` on Cloud Run because GFE reserves `/healthz`) |
 | `GET /api/bootstrap` | Built-in manifests, 16 requests, 4 domain presets, offline fixtures, backend migration candidates |
 | `POST /api/compare` | Live Gemini 2-call dual-catalog comparison for a built-in case (`AB`/`AC`, `any`/`validated`) |
 | `POST /api/explore` | **Bring Your Own Prompt** (EN/HI/TE/code-mixed) with independent expected intent/tool/target on built-in or arbitrary custom manifests |
@@ -125,41 +125,45 @@ See [`.github/workflows/toolclash-gate.yml`](.github/workflows/toolclash-gate.ym
 The repo ships a non-root `Dockerfile` and `.dockerignore` (excluding `.env`, `.venv`, and local scratch files). When deploying to your own authorized GCP project:
 
 ```bash
-# Deploy hardened service in asia-south1 (demo-safe shared-Wi-Fi NAT limits + Secret Manager)
+# Deploy hardened service in asia-south1 (cost-safe for $5 credits + Secret Manager)
 gcloud run deploy toolclash \
-  --project <YOUR_GCP_PROJECT> \
+  --project toolclash \
   --region asia-south1 \
   --source . \
   --allow-unauthenticated \
-  --min-instances=1 \
+  --min-instances=0 \
   --max-instances=2 \
   --concurrency=20 \
+  --memory=512Mi \
+  --cpu=1 \
   --timeout=180 \
-  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250" \
-  --set-secrets GEMINI_API_KEY=<YOUR_SECRET_NAME>:latest
+  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250,RATE_LIMIT_COMPARE=30,RATE_LIMIT_SUITE=10,RATE_LIMIT_AUDIT=10,RATE_LIMIT_GATE=20" \
+  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
 
 # Optional zero-traffic tagged canary rollout before promoting
 gcloud run deploy toolclash \
-  --project <YOUR_GCP_PROJECT> \
+  --project toolclash \
   --region asia-south1 \
   --source . \
   --no-traffic \
   --tag candidate \
-  --min-instances=1 \
+  --min-instances=0 \
   --max-instances=2 \
   --concurrency=20 \
+  --memory=512Mi \
+  --cpu=1 \
   --timeout=180 \
-  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250" \
-  --set-secrets GEMINI_API_KEY=<YOUR_SECRET_NAME>:latest
+  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250,RATE_LIMIT_COMPARE=30,RATE_LIMIT_SUITE=10,RATE_LIMIT_AUDIT=10,RATE_LIMIT_GATE=20" \
+  --set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest
 
-# Smoke test the candidate revision URL (replace <CANDIDATE_HOST> with the tagged revision hostname)
-curl -fsS https://<CANDIDATE_HOST>/healthz
+# Smoke test the candidate revision URL (use /api/health — Cloud Run GFE reserves /healthz)
+curl -fsS https://<CANDIDATE_HOST>/api/health
 
 # Promote only after passing checks
-gcloud run services update-traffic toolclash --to-tags candidate=100 --project <YOUR_GCP_PROJECT> --region asia-south1
+gcloud run services update-traffic toolclash --to-tags candidate=100 --project toolclash --region asia-south1
 
 # Instant rollback to previous revision
-gcloud run services update-traffic toolclash --to-revisions <PREVIOUS_REVISION>=100 --project <YOUR_GCP_PROJECT> --region asia-south1
+gcloud run services update-traffic toolclash --to-revisions <PREVIOUS_REVISION>=100 --project toolclash --region asia-south1
 ```
 
 Configurable per-IP rate limits (defaults tuned for shared office Wi-Fi NAT behind Cloud Run):

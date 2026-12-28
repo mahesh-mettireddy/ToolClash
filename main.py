@@ -544,6 +544,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
             )
         return FileResponse(str(index_path), media_type="text/html; charset=utf-8")
 
+    @app.get("/api/health", response_model=HealthzResponse)
     @app.get("/healthz", response_model=HealthzResponse)
     async def healthz() -> HealthzResponse:
         gc: GeminiClient = app.state.gemini_client
