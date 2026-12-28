@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ToolClash · AI Tool-Contract Verification Workbench</title>
-  <link rel="stylesheet" href="/static/styles.css?v=a7bd1a9e">
+  <link rel="stylesheet" href="/static/styles.css?v=47e39ceb">
 </head>
 <body>
   <div class="app-shell">
@@ -47,8 +47,8 @@
         <div class="setting-field">
           <span class="field-label">Gemini tool_choice mode</span>
           <div class="seg-group" id="tool-choice-toggle" role="group" aria-label="Tool choice mode">
-            <button type="button" class="seg-btn active" data-tc="any">any</button>
-            <button type="button" class="seg-btn" data-tc="validated">validated</button>
+            <button type="button" class="seg-btn active" data-tc="any" aria-pressed="true">any</button>
+            <button type="button" class="seg-btn" data-tc="validated" aria-pressed="false">validated</button>
           </div>
           <span class="field-hint">Strict <code>validated</code> checks JSON syntax only; semantic swaps still pass schema.</span>
         </div>
@@ -118,8 +118,8 @@
                 <div class="label-row">
                   <label for="pg-prompt" class="field-label">Customer request (EN / HI / TE / code-mixed)</label>
                   <div class="pair-mini seg-group" id="pg-pair-toggle" role="group" aria-label="Server comparison pair">
-                    <button type="button" class="seg-btn active" data-pair="AB" title="Drifting candidate (A → B)">A → B</button>
-                    <button type="button" class="seg-btn" data-pair="AC" title="Compatible control (A → C)">A → C</button>
+                    <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true" title="Drifting candidate (A → B)">A → B</button>
+                    <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false" title="Compatible control (A → C)">A → C</button>
                   </div>
                 </div>
                 <textarea id="pg-prompt" class="prompt-input" rows="2" maxlength="2000" spellcheck="false" placeholder="Ask in English, Hindi, Telugu, or code-mixed text…"></textarea>
@@ -181,6 +181,9 @@
                     <span id="pg-pin-label">Simulate version pinning</span>
                   </button>
                 </div>
+
+                <!-- Captured Handoff Context & Schema-Bypass Strip (shown on ?trace= handoffs) -->
+                <section class="handoff-context hidden" id="pg-handoff-context" aria-label="Captured handoff context and proof summary"></section>
 
                 <!-- Animated SVG Fork -->
                 <div class="fork-stage" id="pg-fork-stage">
@@ -315,7 +318,7 @@
             </div>
           </div>
 
-          <div id="audit-output" class="audit-output hidden"></div>
+          <div id="audit-output" class="audit-output hidden" aria-live="polite"></div>
         </div>
       </section>
 
@@ -332,12 +335,12 @@
             </div>
             <div class="section-actions">
               <div class="seg-group" id="suite-source-toggle" role="group" aria-label="Evidence source">
-                <button type="button" class="seg-btn active" data-source="fixture">Example fixtures</button>
-                <button type="button" class="seg-btn" data-source="live">Live Gemini</button>
+                <button type="button" class="seg-btn active" data-source="fixture" aria-pressed="true">Example fixtures</button>
+                <button type="button" class="seg-btn" data-source="live" aria-pressed="false">Live Gemini</button>
               </div>
               <div class="seg-group" id="suite-pair-toggle" role="group" aria-label="Suite version pair">
-                <button type="button" class="seg-btn active" data-pair="AB">A → B</button>
-                <button type="button" class="seg-btn" data-pair="AC">A → C</button>
+                <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true">A → B</button>
+                <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false">A → C</button>
               </div>
               <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 (32 calls)</button>
             </div>
@@ -359,15 +362,15 @@
 
           <div class="suite-toolbar">
             <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases" placeholder="Filter P01–P16, language, tool…">
-            <div class="chip-group" id="suite-filters">
-              <button type="button" class="chip-btn active" data-filter="ALL">ALL</button>
-              <button type="button" class="chip-btn" data-filter="EN">EN</button>
-              <button type="button" class="chip-btn" data-filter="TE">TE</button>
-              <button type="button" class="chip-btn" data-filter="HI">HI</button>
-              <button type="button" class="chip-btn" data-filter="TE-EN">TE-EN</button>
-              <button type="button" class="chip-btn" data-filter="HOLD">HOLD</button>
-              <button type="button" class="chip-btn" data-filter="PASS">PASS</button>
-              <button type="button" class="chip-btn" data-filter="UNTESTED">UNTESTED</button>
+            <div class="chip-group" id="suite-filters" role="group" aria-label="Filter suite rows">
+              <button type="button" class="chip-btn active" data-filter="ALL" aria-pressed="true">ALL</button>
+              <button type="button" class="chip-btn" data-filter="EN" aria-pressed="false">EN</button>
+              <button type="button" class="chip-btn" data-filter="TE" aria-pressed="false">TE</button>
+              <button type="button" class="chip-btn" data-filter="HI" aria-pressed="false">HI</button>
+              <button type="button" class="chip-btn" data-filter="TE-EN" aria-pressed="false">TE-EN</button>
+              <button type="button" class="chip-btn" data-filter="HOLD" aria-pressed="false">HOLD</button>
+              <button type="button" class="chip-btn" data-filter="PASS" aria-pressed="false">PASS</button>
+              <button type="button" class="chip-btn" data-filter="UNTESTED" aria-pressed="false">UNTESTED</button>
             </div>
             <div class="bar-spacer"></div>
             <span class="mono meta-muted" id="suite-counts"></span>
@@ -495,6 +498,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=5c02b3c7"></script>
+  <script src="/static/app.js?v=9fa4bfb6"></script>
 </body>
 </html>

@@ -255,7 +255,12 @@ def normalize_effect_contract(raw: Any) -> tuple[dict[str, Any] | None, bool]:
             entry = _normalize_effect_entry(v)
             if entry is None:
                 return None, False
-            norm_map[str(k)] = entry
+            norm_k = normalize_scalar_key(k)
+            if norm_k is None:
+                return None, False
+            if norm_k in norm_map and norm_map[norm_k] != entry:
+                return None, False
+            norm_map[norm_k] = entry
         out["discriminator"] = disc.strip()
         out["mapping"] = dict(sorted(norm_map.items()))
         has_valid_rule = True
@@ -497,6 +502,14 @@ def normalize_manifest(
     return specs
 
 
+def _strip_x_effect_contract(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _strip_x_effect_contract(v) for k, v in node.items() if k != "x_effect_contract"}
+    if isinstance(node, list):
+        return [_strip_x_effect_contract(item) for item in node]
+    return node
+
+
 def to_gemini_function_tools(specs: list[ToolSpec]) -> list[dict[str, Any]]:
     """Convert canonical ToolSpec IR list into Gemini Interactions API function tool dicts.
 
@@ -507,7 +520,7 @@ def to_gemini_function_tools(specs: list[ToolSpec]) -> list[dict[str, Any]]:
             "type": "function",
             "name": spec.name,
             "description": spec.description,
-            "parameters": copy.deepcopy(spec.input_schema),
+            "parameters": _strip_x_effect_contract(copy.deepcopy(spec.input_schema)),
         }
         for spec in specs
     ]

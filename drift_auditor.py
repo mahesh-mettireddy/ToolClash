@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import difflib
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -21,10 +23,12 @@ from typing import Any
 from jsonschema import Draft202012Validator, SchemaError
 
 from evaluator import (
+    _verdict_priority,
     build_export_bundle,
     check_manifest_compatibility,
     compute_manifest_diff,
     decide_run,
+    detect_unsupported_schema_keywords,
     evaluate_cell,
     fingerprint_obj,
     synthesize_payload,
@@ -42,6 +46,7 @@ from schemas import (
     LIVE_MAX_TOOLS,
     ProbeReplayResult,
     RunCounts,
+    ToolCallRecord,
     ToolSpec,
     normalize_manifest,
     to_gemini_function_tools,
@@ -392,7 +397,6 @@ def _sum_usage(usages: list[dict[str, int]]) -> dict[str, int]:
 
 def _detect_semantic_collisions(tools_a: list[ToolSpec], tools_b: list[ToolSpec]) -> list[dict[str, Any]]:
     """Surface potentially confusing tool pairs inside a catalog using lexical token overlap."""
-    import re
 
     def _tokens(t: ToolSpec) -> set[str]:
         stop = {"the", "and", "for", "with", "that", "this", "from", "into", "your", "tool", "use", "when", "only"}
@@ -433,8 +437,6 @@ def _detect_semantic_collisions(tools_a: list[ToolSpec], tools_b: list[ToolSpec]
 
 def _dedupe_probes(probes: list[AuditProbe]) -> list[AuditProbe]:
     """Remove duplicate or near-identical prompts while preserving probe order."""
-    import re
-
     out: list[AuditProbe] = []
     seen: set[str] = set()
     for p in probes:
@@ -448,12 +450,11 @@ def _dedupe_probes(probes: list[AuditProbe]) -> list[AuditProbe]:
 
 def _extract_probe_target(prompt: str, tool: ToolSpec | None) -> tuple[str | None, str | int | None]:
     """Extract a single unambiguous typed target entity matching tool schema properties (domain-agnostic)."""
-    import re
-
     if tool is None:
         return None, None
     props = tool.input_schema.get("properties") if isinstance(tool.input_schema.get("properties"), dict) else {}
     # 1. Match explicit schema regex patterns first
+    pattern_matches: list[tuple[str, str]] = []
     for pname, pdef in props.items():
         if not isinstance(pdef, dict) or pdef.get("type") not in (None, "string"):
             continue
@@ -466,9 +467,13 @@ def _extract_probe_target(prompt: str, tool: ToolSpec | None) -> tuple[str | Non
                 continue
             unique = sorted(set(matches))
             if len(unique) == 1:
-                return pname, unique[0]
+                pattern_matches.append((pname, unique[0]))
+    if len(pattern_matches) == 1:
+        return pattern_matches[0]
+    if len(pattern_matches) > 1:
+        return None, None
 
-    # 2. Match ID-like properties (string, integer, or number)
+    # 2. Match ID-like properties (string, integer, or number) — require unambiguous property!
     id_props = [
         (pname, pdef)
         for pname, pdef in props.items()
@@ -477,7 +482,19 @@ def _extract_probe_target(prompt: str, tool: ToolSpec | None) -> tuple[str | Non
         and "enum" not in pdef
         and (pname.endswith("_id") or pname in ("id", "target", "resource", "recipient", "account", "stack"))
     ]
-    if id_props:
+    if len(id_props) > 1:
+        prompt_l = prompt.lower()
+        named = [
+            item
+            for item in id_props
+            if item[0].lower() in prompt_l or item[0].replace("_", " ").lower() in prompt_l
+        ]
+        if len(named) == 1:
+            id_props = named
+        else:
+            return None, None
+
+    if len(id_props) == 1:
         pname, pdef = id_props[0]
         ptype = pdef.get("type")
         if ptype in ("integer", "number"):
@@ -490,7 +507,7 @@ def _extract_probe_target(prompt: str, tool: ToolSpec | None) -> tuple[str | Non
                     re.findall(r"\b[A-Z]{2,6}-[0-9]{2,6}\b", prompt)
                     + re.findall(r"\b(?:prod|staging|dev)-[a-z0-9][a-z0-9-]*\b", prompt)
                     + re.findall(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", prompt.lower())
-                    + re.findall(r"\b[0-9]{4,12}\b", prompt)
+                    + re.findall(r"(?<![A-Za-z0-9-])[0-9]{4,12}(?![A-Za-z0-9-])", prompt)
                 )
             )
             if len(tokens) == 1:
@@ -515,6 +532,9 @@ async def audit_custom_manifests(
     tools_b = normalize_manifest(manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
     diff = compute_manifest_diff(tools_a, tools_b)
     compat_breaks = check_manifest_compatibility(tools_a, tools_b, artifact_uri=artifact_uri)
+    unsupported_keywords = detect_unsupported_schema_keywords(tools_a, tools_b, artifact_uri=artifact_uri)
+    proven_breaks = [b for b in compat_breaks if b.get("kind") != "unverifiable_witness"]
+    unverifiable_warnings = [b for b in compat_breaks if b.get("kind") == "unverifiable_witness"]
 
     fmt_a = tools_a[0].source_format if tools_a else "unknown"
     fmt_b = tools_b[0].source_format if tools_b else "unknown"
@@ -596,8 +616,8 @@ async def audit_custom_manifests(
                             "reason": cell.reason,
                         }
 
-        if smallest_failure is None and compat_breaks:
-            b0 = compat_breaks[0]
+        if smallest_failure is None and proven_breaks:
+            b0 = proven_breaks[0]
             smallest_failure = {
                 "kind": b0.get("kind"),
                 "tool_name": b0.get("tool_name"),
@@ -621,7 +641,7 @@ async def audit_custom_manifests(
             passed=passed,
             failed=failed,
             forbidden_writes=forbidden,
-            structural_breaks=len(compat_breaks),
+            structural_breaks=len(proven_breaks),
             blocked_by_pin=0,
             incomplete=incomplete,
             untested=len(uncovered_tools) if (run_live_probes and replays) else 0,
@@ -629,12 +649,16 @@ async def audit_custom_manifests(
         extra_unv: list[str] = []
         if error_category:
             extra_unv.append(f"Live audit incomplete ({error_category}): {error_message or ''}".strip())
-        if not run_live_probes and not compat_breaks:
+        if not run_live_probes and not proven_breaks:
             extra_unv.append("Static check only; no live behavioral probes executed.")
         if run_live_probes and replays and uncovered_tools:
             extra_unv.append(
                 f"Changed tool(s) untested by behavioral probes: {', '.join(uncovered_tools)}."
             )
+        for uw in unverifiable_warnings:
+            extra_unv.append(str(uw.get("summary") or "Unverifiable compatibility witness."))
+        for uk in unsupported_keywords:
+            extra_unv.append(str(uk.get("summary") or "Unsupported JSON Schema keyword in changed tool."))
 
         has_trusted_contracts = all(
             isinstance(t.metadata.get("effect_contract"), dict) and not t.metadata.get("effect_contract_invalid")
@@ -645,7 +669,7 @@ async def audit_custom_manifests(
 
         decision, exit_code, reasons = decide_run(
             counts=counts,
-            has_disjoint=any(b["kind"] == "effect_contract_break" for b in compat_breaks),
+            has_disjoint=any(b["kind"] == "effect_contract_break" for b in proven_breaks),
             untrusted_semantics=untrusted,
             extra_unverified_reasons=extra_unv,
         )
@@ -746,6 +770,17 @@ async def audit_custom_manifests(
         )
 
     deterministic_findings = _build_deterministic_findings(diff, compat_breaks)
+    for uk in unsupported_keywords:
+        deterministic_findings.append(
+            DriftFinding(
+                tool_name=str(uk["tool_name"]),
+                severity="MEDIUM",
+                category="schema_break",
+                source="deterministic",
+                summary=str(uk["summary"]),
+                conflicting_field=str(uk.get("keyword") or ""),
+            )
+        )
     probes = _build_domain_probes(diff, tools_a)
     patch_rationale: str | None = None
     scan_source = "deterministic_static"
@@ -852,15 +887,15 @@ async def audit_custom_manifests(
                     cand_tool = str(p.get("expected_tool") or "").strip()
                     if intent == "abstain":
                         resolved_tool = None
-                    elif cand_tool and cand_tool in map_a:
+                    elif cand_tool and (cand_tool in map_a or cand_tool in map_b):
                         resolved_tool = cand_tool
-                    elif single_changed and single_changed in map_a:
+                    elif single_changed and (single_changed in map_a or single_changed in map_b):
                         resolved_tool = single_changed
                     elif len(tools_a) == 1:
                         resolved_tool = tools_a[0].name
                     else:
                         resolved_tool = None
-                    t_spec = map_a.get(resolved_tool) if resolved_tool else None
+                    t_spec = (map_a.get(resolved_tool) or map_b.get(resolved_tool)) if resolved_tool else None
                     t_arg, t_val = _extract_probe_target(prompt_str, t_spec)
                     parsed_probes.append(
                         AuditProbe(
@@ -925,21 +960,32 @@ async def audit_custom_manifests(
                 "B->B": evaluate_cell("B", "B", cap_b, map_b, case_dict, pinned=False),
             }
 
-            schema_a_on_b: bool | None = None
-            schema_b_on_a: bool | None = None
-            if cap_a.tool_call and cap_a.tool_call.name in map_b:
-                schema_a_on_b, _ = validate_arguments(map_b[cap_a.tool_call.name].input_schema, cap_a.tool_call.arguments)
-            if cap_b.tool_call and cap_b.tool_call.name in map_a:
-                schema_b_on_a, _ = validate_arguments(map_a[cap_b.tool_call.name].input_schema, cap_b.tool_call.arguments)
+            calls_a_objs = cap_a.tool_calls or ([cap_a.tool_call] if cap_a.tool_call else [])
+            calls_b_objs = cap_b.tool_calls or ([cap_b.tool_call] if cap_b.tool_call else [])
 
-            calls_a = [(c.name, c.arguments) for c in (cap_a.tool_calls or ([cap_a.tool_call] if cap_a.tool_call else []))]
-            calls_b = [(c.name, c.arguments) for c in (cap_b.tool_calls or ([cap_b.tool_call] if cap_b.tool_call else []))]
+            def _all_valid_on(call_objs: list[ToolCallRecord], target_map: dict[str, ToolSpec]) -> bool | None:
+                if not call_objs:
+                    return None
+                results: list[bool] = []
+                for c in call_objs:
+                    if c.name not in target_map:
+                        results.append(False)
+                    else:
+                        ok, _ = validate_arguments(target_map[c.name].input_schema, c.arguments)
+                        results.append(ok)
+                return all(results)
+
+            schema_a_on_b = _all_valid_on(calls_a_objs, map_b)
+            schema_b_on_a = _all_valid_on(calls_b_objs, map_a)
+
+            calls_a = [(c.name, c.arguments) for c in calls_a_objs]
+            calls_b = [(c.name, c.arguments) for c in calls_b_objs]
             diverged = calls_a != calls_b
-            any_cell_fail = any(c.verdict not in ("PASS", "UNVERIFIED_SEMANTICS") for c in cells.values())
+            failing_cells = [c for c in cells.values() if c.verdict not in ("PASS", "UNVERIFIED_SEMANTICS")]
             if cap_a.status != "OK" or cap_b.status != "OK":
                 reason = f"Incomplete replay (A={cap_a.status}, B={cap_b.status})."
-            elif any_cell_fail:
-                bad = next(c for c in cells.values() if c.verdict not in ("PASS", "UNVERIFIED_SEMANTICS"))
+            elif failing_cells:
+                bad = max(failing_cells, key=lambda c: _verdict_priority(c.verdict))
                 reason = f"{bad.route} failed independent intent check ({bad.verdict}): {bad.reason}"
             elif diverged:
                 reason = "Calls differed across A and B without a confirmed violation."
@@ -997,8 +1043,6 @@ async def evaluate_description_remediation(
     api_key: str | None = None,
 ) -> dict[str, Any]:
     """Propose or evaluate a description-only patch with schema-unchanged assertion and holdout probes."""
-    import difflib
-
     tools_a = normalize_manifest(manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
     tools_b = normalize_manifest(manifest_b, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
     diff = compute_manifest_diff(tools_a, tools_b)
@@ -1148,6 +1192,7 @@ async def evaluate_description_remediation(
     cand_failures = 0
     holdout_results: list[dict[str, Any]] = []
     any_incomplete = False
+    any_unverified = False
     for ho in holdouts:
         cap_base, cap_cand = await asyncio.gather(
             gemini_client.capture(ho.prompt, tools_b, mode=ho.mode, tool_choice_mode=tool_choice_mode, api_key=api_key),
@@ -1165,9 +1210,11 @@ async def evaluate_description_remediation(
         cell_cand = evaluate_cell("CAND", "CAND", cap_cand, {t.name: t for t in cand_tools}, case_d, pinned=False)
         if cell_base.verdict == "INCOMPLETE" or cell_cand.verdict == "INCOMPLETE":
             any_incomplete = True
-        if not cell_base.passed and cell_base.verdict != "INCOMPLETE":
+        if cell_base.verdict == "UNVERIFIED_SEMANTICS" or cell_cand.verdict == "UNVERIFIED_SEMANTICS":
+            any_unverified = True
+        if not cell_base.passed and cell_base.verdict not in ("INCOMPLETE", "UNVERIFIED_SEMANTICS"):
             base_failures += 1
-        if not cell_cand.passed and cell_cand.verdict != "INCOMPLETE":
+        if not cell_cand.passed and cell_cand.verdict not in ("INCOMPLETE", "UNVERIFIED_SEMANTICS"):
             cand_failures += 1
         holdout_results.append(
             {
@@ -1180,8 +1227,10 @@ async def evaluate_description_remediation(
             }
         )
 
-    if any_incomplete:
+    if any_incomplete or any_unverified:
         status = "UNVERIFIED"
+        if any_unverified:
+            unverified_assumptions.append("Missing or untrusted x_effect_contract produced UNVERIFIED_SEMANTICS on holdout probe(s).")
     elif schema_unchanged and cand_failures < base_failures and cand_failures == 0:
         status = "ACCEPTED"
     elif cand_failures == 0 and base_failures == 0:

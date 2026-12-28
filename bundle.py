@@ -16,12 +16,19 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent
 WEB_DIR = ROOT_DIR / "web"
 STATIC_DIR = ROOT_DIR / "static"
+SHOP_WEB_DIR = ROOT_DIR / "shop" / "web"
 
-INLINE_SCRIPT_RE = re.compile(r"<script(?!\s[^>]*\bsrc=)[^>]*>", re.IGNORECASE)
+INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\s+src\s*=)[^>]*>", re.IGNORECASE)
+INLINE_SCRIPT_BODY_RE = re.compile(r"<script\b[^>]*>(?!\s*</script>)", re.IGNORECASE)
 INLINE_STYLE_RE = re.compile(r"<style\b[^>]*>", re.IGNORECASE)
 INLINE_STYLE_ATTR_RE = re.compile(r"""\bstyle\s*=\s*["']""", re.IGNORECASE)
 INLINE_EVENT_ATTR_RE = re.compile(r"""\bon[a-z]+\s*=\s*["']""", re.IGNORECASE)
-DANGEROUS_JS_SINK_RE = re.compile(r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b|\beval\s*\(")
+DANGEROUS_JS_SINK_RE = re.compile(
+    r"\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b"
+    r"|\beval\s*\("
+    r"|\bnew\s+Function\s*\("
+    r"|\bset(?:Timeout|Interval)\s*\(\s*[\"'`]"
+)
 
 
 def _sha8(content: bytes) -> str:
@@ -33,16 +40,29 @@ def _read_lf_bytes(path: Path) -> bytes:
 
 
 def _validate_csp(name: str, html_text: str, js_text: str) -> None:
-    if INLINE_SCRIPT_RE.search(html_text):
-        raise ValueError(f"CSP violation: inline <script> detected in web/{name}")
+    if INLINE_SCRIPT_RE.search(html_text) or INLINE_SCRIPT_BODY_RE.search(html_text):
+        raise ValueError(f"CSP violation: inline <script> detected in {name}")
     if INLINE_STYLE_RE.search(html_text):
-        raise ValueError(f"CSP violation: inline <style> detected in web/{name}")
+        raise ValueError(f"CSP violation: inline <style> detected in {name}")
     if INLINE_STYLE_ATTR_RE.search(html_text):
-        raise ValueError(f"CSP violation: inline style= attribute detected in web/{name}")
+        raise ValueError(f"CSP violation: inline style= attribute detected in {name}")
     if INLINE_EVENT_ATTR_RE.search(html_text):
-        raise ValueError(f"CSP violation: inline on*= handler detected in web/{name}")
+        raise ValueError(f"CSP violation: inline on*= handler detected in {name}")
     if DANGEROUS_JS_SINK_RE.search(js_text):
-        raise ValueError(f"Security violation: dangerous DOM sink detected in web/{name}")
+        raise ValueError(f"Security violation: dangerous DOM sink detected in {name}")
+
+
+def _validate_shop_csp() -> None:
+    if not SHOP_WEB_DIR.exists():
+        return
+    html_path = SHOP_WEB_DIR / "index.html"
+    js_path = SHOP_WEB_DIR / "app.js"
+    if html_path.exists() and js_path.exists():
+        _validate_csp(
+            "shop/web/index.html+app.js",
+            _read_lf_bytes(html_path).decode("utf-8"),
+            _read_lf_bytes(js_path).decode("utf-8"),
+        )
 
 
 def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
@@ -53,7 +73,8 @@ def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
     css_bytes = _read_lf_bytes(WEB_DIR / "styles.css")
     js_bytes = _read_lf_bytes(WEB_DIR / "app.js")
     html_text = _read_lf_bytes(WEB_DIR / "index.html").decode("utf-8")
-    _validate_csp("index.html/app.js", html_text, js_bytes.decode("utf-8"))
+    _validate_csp("web/index.html+app.js", html_text, js_bytes.decode("utf-8"))
+    _validate_shop_csp()
 
     css_hash = _sha8(css_bytes)
     js_hash = _sha8(js_bytes)
@@ -82,14 +103,23 @@ def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
         rcss = _read_lf_bytes(WEB_DIR / "replay.css")
         rjs = _read_lf_bytes(WEB_DIR / "replay.js")
         rhtml_text = _read_lf_bytes(WEB_DIR / "replay.html").decode("utf-8")
-        _validate_csp("replay.html/replay.js", rhtml_text, rjs.decode("utf-8"))
-        rhtml = rhtml_text.encode("utf-8")
+        _validate_csp("web/replay.html+replay.js", rhtml_text, rjs.decode("utf-8"))
+        rcss_hash = _sha8(rcss)
+        rjs_hash = _sha8(rjs)
+        rhtml_bundled = rhtml_text.replace(
+            'href="replay.css"',
+            f'href="replay.css?v={rcss_hash}"',
+        ).replace(
+            'src="replay.js"',
+            f'src="replay.js?v={rjs_hash}"',
+        )
+        rhtml = rhtml_bundled.encode("utf-8")
         outputs["replay.html"] = rhtml
         outputs["replay.css"] = rcss
         outputs["replay.js"] = rjs
         manifest["replay.html"] = _sha8(rhtml)
-        manifest["replay.css"] = _sha8(rcss)
-        manifest["replay.js"] = _sha8(rjs)
+        manifest["replay.css"] = rcss_hash
+        manifest["replay.js"] = rjs_hash
 
     return outputs, manifest
 

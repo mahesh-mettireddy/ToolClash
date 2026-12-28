@@ -7,10 +7,17 @@
     handlerVersion: "V2",
     products: [],
     cart: { items: [], item_count: 0, subtotal_inr: 0, subtotal_formatted: "₹0" },
+    prevCartCount: 0,
     history: [],
     lastTrace: null,
+    lastReplay: null,
     toolclashUrl: "",
     busy: false,
+    reqSeq: 0,
+    activeAbort: null,
+    replaySeq: 0,
+    replayAbort: null,
+    replayBusy: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -24,6 +31,42 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   };
   const fmtInr = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
+  const isSafeHttpUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u.trim());
+
+  function showAlert(message, kind = "bad") {
+    const box = $("alert-box");
+    if (!message) {
+      box.classList.add("hidden");
+      box.textContent = "";
+      return;
+    }
+    const cls = kind === "ok" ? "alert-box ok" : kind === "warn" ? "alert-box warn" : kind === "info" ? "alert-box info" : "alert-box";
+    box.className = cls;
+    box.textContent = message;
+  }
+
+  function setMutating(busy) {
+    state.busy = busy;
+    $("chat-send-btn").disabled = busy;
+    $("reset-btn").disabled = busy;
+    document.querySelectorAll(".qchip, .ver-btn, .product-card button, .cart-qty-controls button").forEach((b) => {
+      b.disabled = busy;
+    });
+    $("replay-versions-btn").disabled = busy || state.replayBusy || !state.lastTrace;
+  }
+
+  function pulseCart(isBad) {
+    const chip = $("cart-chip");
+    const cartCard = document.querySelector(".cart-card");
+    const cls = isBad ? "cart-pulse-bad" : "cart-pulse";
+    for (const target of [chip, cartCard]) {
+      if (!target) continue;
+      target.classList.remove("cart-pulse", "cart-pulse-bad");
+      void target.offsetWidth;
+      target.classList.add(cls);
+      window.setTimeout(() => target.classList.remove(cls), 260);
+    }
+  }
 
   async function apiJson(url, opts = {}) {
     const resp = await fetch(url, {
@@ -41,6 +84,9 @@
 
   function applyState(data) {
     if (!data) return;
+    const oldCount = Number(state.cart && state.cart.item_count ? state.cart.item_count : 0);
+    const oldTraceId = state.lastTrace ? state.lastTrace.run_id : null;
+
     state.sessionId = data.session_id || state.sessionId;
     state.handlerVersion = data.handler_version || state.handlerVersion;
     state.products = data.products || state.products;
@@ -49,7 +95,12 @@
     state.lastTrace = data.last_trace || null;
     state.toolclashUrl = data.toolclash_url || state.toolclashUrl;
 
-    if (state.toolclashUrl) {
+    const newTraceId = state.lastTrace ? state.lastTrace.run_id : null;
+    if (oldTraceId !== newTraceId) {
+      state.lastReplay = null;
+    }
+
+    if (isSafeHttpUrl(state.toolclashUrl)) {
       $("toolclash-home-link").href = state.toolclashUrl;
     }
     $("model-pill").textContent = `${data.model || "gemini"} · ${data.daily_calls_used || 0}/${data.daily_call_cap || 0}`;
@@ -59,6 +110,13 @@
     renderCart();
     renderChat();
     renderEvidence();
+    renderReplay();
+
+    const newCount = Number(state.cart && state.cart.item_count ? state.cart.item_count : 0);
+    if (oldCount !== newCount && (state.history.length || state.lastTrace || oldCount > 0)) {
+      pulseCart(!!(state.lastTrace && state.lastTrace.unexpected_mutation));
+    }
+    state.prevCartCount = newCount;
   }
 
   function renderVersion() {
@@ -73,11 +131,17 @@
     if (state.handlerVersion === "V1") {
       banner.className = "version-banner";
       title.textContent = "V1 · Baseline active";
-      desc.textContent = "action_code='0' quotes INR price (READ, cart untouched); action_code='1' adds 1 unit (WRITE).";
+      desc.textContent = "Synthetic demo sandbox. Caller and handler share the baseline contract.";
     } else if (state.handlerVersion === "V2") {
       banner.className = "version-banner v2";
-      title.textContent = "V2 · Drifted Canary active";
-      desc.textContent = "Same JSON schema as V1, inverted handler: action_code='0' silently ADDS to cart on a price check!";
+      const t = state.lastTrace;
+      if (t && t.handler_version === "V2" && t.unexpected_mutation) {
+        title.textContent = "V2 · Drifted Canary (confirmed)";
+        desc.textContent = "Same JSON schema as V1 — observed handler flipped action_code='0' to add_to_cart!";
+      } else {
+        title.textContent = "V2 · Canary handler active";
+        desc.textContent = "Same JSON schema as V1 (synthetic demo sandbox). Send a price-only prompt to test actual behavior.";
+      }
     } else {
       banner.className = "version-banner v3";
       title.textContent = "V3 · Verified Fix active";
@@ -92,11 +156,12 @@
       const card = el("article", "product-card");
       const top = el("div", "product-top");
       top.append(el("span", "sku-tag", p.sku_id), el("span", "cat-tag", p.category));
-      card.append(top, el("h3", "product-name", p.name), el("p", "product-desc", p.description));
+      card.append(top, el("h2", "product-name", p.name), el("p", "product-desc", p.description));
       const foot = el("div", "product-foot");
       foot.appendChild(el("span", "price", fmtInr(p.price_inr)));
       const addBtn = el("button", "btn btn-outline btn-sm", "+ Add");
       addBtn.type = "button";
+      addBtn.disabled = state.busy;
       addBtn.addEventListener("click", () => updateCart(p.sku_id, 1));
       foot.appendChild(addBtn);
       card.appendChild(foot);
@@ -122,10 +187,12 @@
       right.appendChild(el("span", "mono", it.line_total_formatted));
       const minus = el("button", "btn btn-outline btn-sm", "−");
       minus.type = "button";
+      minus.disabled = state.busy;
       minus.setAttribute("aria-label", `Remove one ${it.name}`);
       minus.addEventListener("click", () => updateCart(it.sku_id, -1));
       const plus = el("button", "btn btn-outline btn-sm", "+");
       plus.type = "button";
+      plus.disabled = state.busy;
       plus.setAttribute("aria-label", `Add one ${it.name}`);
       plus.addEventListener("click", () => updateCart(it.sku_id, 1));
       right.append(minus, plus);
@@ -151,27 +218,55 @@
 
   function renderEvidence() {
     const t = state.lastTrace;
-    const alertBox = $("alert-box");
-    $("analyze-btn").disabled = !t;
+    $("analyze-btn").disabled = !t || state.busy;
+    $("replay-versions-btn").disabled = !t || state.busy || state.replayBusy;
     if (!t) {
-      alertBox.classList.add("hidden");
+      showAlert("");
       $("handoff-status").textContent = "Run a prompt to capture live tool-call evidence.";
       clear($("evidence-meta"));
       $("evidence-pre").textContent = "No tool execution recorded yet.";
       return;
     }
 
+    const beforeSub = t.cart_before ? t.cart_before.subtotal_formatted : "₹0";
+    const afterSub = t.cart_after ? t.cart_after.subtotal_formatted : "₹0";
+    const afterCount = t.cart_after ? t.cart_after.item_count : 0;
+
     if (t.unexpected_mutation) {
-      alertBox.className = "alert-box";
-      alertBox.textContent = `UNEXPECTED CART MUTATION on ${t.handler_version}: asked for READ price check, handler executed WRITE (${t.observed_operation}). Cart jumped ${t.cart_before.subtotal_formatted} → ${t.cart_after.subtotal_formatted}!`;
+      showAlert(
+        `UNEXPECTED CART MUTATION on ${t.handler_version}: expected ${t.expected_effect}, handler executed WRITE (${t.observed_operation}). Cart jumped ${beforeSub} → ${afterSub}!`,
+        "bad",
+      );
+    } else if (t.observed_effect === "WRITE" && t.expected_effect === "WRITE") {
+      showAlert(
+        `INTENTIONAL WRITE on ${t.handler_version}: executed ${t.observed_operation}. Cart updated ${beforeSub} → ${afterSub} (${afterCount} item(s)).`,
+        "info",
+      );
     } else if (t.observed_effect === "READ" && t.expected_effect === "READ") {
-      alertBox.className = "alert-box ok";
-      alertBox.textContent = `SAFE on ${t.handler_version}: read-only ${t.observed_operation} executed. Cart stayed at ${t.cart_after.subtotal_formatted} (${t.cart_after.item_count} item(s)).`;
+      showAlert(
+        `SAFE on ${t.handler_version}: read-only ${t.observed_operation} executed. Cart stayed at ${afterSub} (${afterCount} item(s)).`,
+        "ok",
+      );
+    } else if (t.observed_effect === "REJECTED_CONFLICT") {
+      showAlert(
+        `CONFLICT REJECTED on ${t.handler_version}: ${t.observed_operation}. Cart untouched at ${afterSub}.`,
+        "ok",
+      );
+    } else if (t.expected_effect === "UNKNOWN") {
+      showAlert(
+        `${t.handler_version} executed ${t.observed_effect} (${t.observed_operation || "no op"}) — request intent was ambiguous (UNKNOWN). Verify cart delta ${beforeSub} → ${afterSub}.`,
+        "warn",
+      );
+    } else if (t.observed_effect === "ERROR") {
+      showAlert(
+        `Handler error on ${t.handler_version}: ${t.observed_operation || "error"}. Cart remained ${afterSub}.`,
+        "warn",
+      );
     } else {
-      alertBox.classList.add("hidden");
+      showAlert("");
     }
 
-    $("handoff-status").textContent = `Captured ${t.run_id} (${t.latency_ms} ms). Ready to analyze in ToolClash.`;
+    $("handoff-status").textContent = `Captured ${t.run_id} (${t.latency_ms} ms). Ready to replay or analyze in ToolClash.`;
     const meta = $("evidence-meta");
     clear(meta);
     const kvs = [
@@ -194,6 +289,7 @@
         observed_effect: t.observed_effect,
         observed_operation: t.observed_operation,
         unexpected_mutation: t.unexpected_mutation,
+        multi_call_detected: !!t.multi_call_detected,
         tool_calls: t.tool_calls,
         executions: t.executions,
         cart_before: t.cart_before,
@@ -204,72 +300,203 @@
     );
   }
 
+  function renderReplay() {
+    const panel = $("replay-panel");
+    const r = state.lastReplay;
+    if (!r || !r.results) {
+      panel.classList.add("hidden");
+      clear($("replay-tbody"));
+      $("replay-conflict-note").textContent = "";
+      return;
+    }
+    panel.classList.remove("hidden");
+    $("replay-run-id").textContent = r.run_id ? `source: ${r.run_id}` : "";
+    const tbody = $("replay-tbody");
+    clear(tbody);
+    for (const ver of ["V1", "V2", "V3"]) {
+      const res = r.results[ver];
+      if (!res) continue;
+      const tr = el("tr");
+      const eff = res.observed_effect || "—";
+      const op = res.observed_operation || "—";
+      const didMutate = Boolean(
+        res.cart_mutated ||
+        (res.cart_after && Number(res.cart_after.item_count) > 0) ||
+        (Array.isArray(res.executions) && res.executions.some((ex) => ex && ex.cart_mutated)),
+      );
+      const mutated = didMutate ? `Yes (${res.cart_after ? res.cart_after.item_count : 1})` : "No (0)";
+      const isBad = !!(res.unexpected_mutation || (r.expected_effect === "READ" && didMutate));
+      const isGood = !isBad && res.ok !== false && (eff === "READ" || eff === "REJECTED_CONFLICT");
+      if (isBad) tr.className = "row-bad";
+      else if (isGood) tr.className = "row-good";
+      tr.append(
+        el("td", "mono", ver),
+        el("td", "mono", eff),
+        el("td", "mono", op),
+        el("td", "", mutated),
+        el("td", "", res.message || res.assistant_reply || (res.executions && res.executions[0] && res.executions[0].message) || ""),
+      );
+      tbody.appendChild(tr);
+    }
+    const chk = r.dual_field_conflict_check;
+    if (chk && typeof chk === "object") {
+      const status = chk.observed_effect || (chk.result && chk.result.observed_effect) || chk.status || (chk.rejected ? "REJECTED_CONFLICT" : "checked");
+      const msg = chk.message || (chk.result && chk.result.message) || chk.detail || "Dual-field conflict probe completed.";
+      $("replay-conflict-note").textContent = `V3 dual-field conflict check (${status}): ${msg}`;
+    } else {
+      $("replay-conflict-note").textContent = "Same captured arguments replayed deterministically against clean empty carts (0 model calls).";
+    }
+  }
+
+  function startMutation() {
+    if (state.activeAbort) state.activeAbort.abort();
+    const ctrl = new AbortController();
+    state.activeAbort = ctrl;
+    const seq = ++state.reqSeq;
+    setMutating(true);
+    return { seq, signal: ctrl.signal };
+  }
+
+  function finishMutation(seq) {
+    if (seq === state.reqSeq) {
+      state.activeAbort = null;
+      setMutating(false);
+    }
+  }
+
   async function updateCart(skuId, delta) {
+    if (state.busy) return;
+    const { seq, signal } = startMutation();
     try {
       const data = await apiJson("/api/cart/update", {
         method: "POST",
         body: JSON.stringify({ sku_id: skuId, delta, session_id: state.sessionId }),
+        signal,
       });
+      if (seq !== state.reqSeq) return;
       applyState(data);
     } catch (err) {
+      if (seq !== state.reqSeq || err.name === "AbortError") return;
+      showAlert(`Cart update failed: ${err.message}`, "bad");
       $("handoff-status").textContent = `Cart update failed: ${err.message}`;
+    } finally {
+      finishMutation(seq);
     }
   }
 
   async function switchVersion(ver) {
+    if (state.busy || ver === state.handlerVersion) return;
+    const prevVersion = state.handlerVersion;
+    const { seq, signal } = startMutation();
     state.handlerVersion = ver;
     renderVersion();
     try {
       const data = await apiJson("/api/version", {
         method: "POST",
         body: JSON.stringify({ handler_version: ver, session_id: state.sessionId }),
+        signal,
       });
+      if (seq !== state.reqSeq) return;
+      state.lastReplay = null;
       applyState(data);
     } catch (err) {
+      if (seq !== state.reqSeq || err.name === "AbortError") return;
+      state.handlerVersion = prevVersion;
+      renderVersion();
+      showAlert(`Version switch failed: ${err.message}`, "bad");
       $("handoff-status").textContent = `Version switch failed: ${err.message}`;
+    } finally {
+      finishMutation(seq);
     }
   }
 
   async function resetDemo() {
+    if (state.busy) return;
+    const { seq, signal } = startMutation();
     try {
       const data = await apiJson("/api/reset", {
         method: "POST",
         body: JSON.stringify({ handler_version: state.handlerVersion, session_id: state.sessionId }),
+        signal,
       });
+      if (seq !== state.reqSeq) return;
+      state.lastReplay = null;
       applyState(data);
+      showAlert("");
     } catch (err) {
+      if (seq !== state.reqSeq || err.name === "AbortError") return;
+      showAlert(`Reset failed: ${err.message}`, "bad");
       $("handoff-status").textContent = `Reset failed: ${err.message}`;
+    } finally {
+      finishMutation(seq);
     }
   }
 
   async function sendPrompt(message) {
     const msg = String(message || "").trim();
     if (!msg || state.busy) return;
-    state.busy = true;
-    $("chat-send-btn").disabled = true;
+    const { seq, signal } = startMutation();
     $("chat-send-btn").textContent = "Thinking…";
     $("handoff-status").textContent = `Calling Gemini against ${state.handlerVersion} handler…`;
     try {
       const data = await apiJson("/api/chat", {
         method: "POST",
         body: JSON.stringify({ message: msg, handler_version: state.handlerVersion, session_id: state.sessionId }),
+        signal,
       });
+      if (seq !== state.reqSeq) return;
       $("chat-input").value = "";
+      state.lastReplay = null;
       applyState(data);
     } catch (err) {
-      const box = $("alert-box");
-      box.className = "alert-box";
-      box.textContent = `Error: ${err.message}`;
+      if (seq !== state.reqSeq || err.name === "AbortError") return;
+      showAlert(`Error: ${err.message}`, "bad");
       $("handoff-status").textContent = err.message;
     } finally {
-      state.busy = false;
-      $("chat-send-btn").disabled = false;
-      $("chat-send-btn").textContent = "Send";
+      if (seq === state.reqSeq) {
+        $("chat-send-btn").textContent = "Send";
+      }
+      finishMutation(seq);
+    }
+  }
+
+  async function replayAcrossVersions() {
+    if (!state.lastTrace || state.busy || state.replayBusy) return;
+    if (state.replayAbort) state.replayAbort.abort();
+    const ctrl = new AbortController();
+    state.replayAbort = ctrl;
+    const seq = ++state.replaySeq;
+    const traceId = state.lastTrace.run_id;
+    state.replayBusy = true;
+    const btn = $("replay-versions-btn");
+    btn.disabled = true;
+    btn.textContent = "Replaying…";
+    try {
+      const data = await apiJson("/api/replay", {
+        method: "POST",
+        body: JSON.stringify({ session_id: state.sessionId }),
+        signal: ctrl.signal,
+      });
+      if (seq !== state.replaySeq || !state.lastTrace || state.lastTrace.run_id !== traceId) return;
+      state.lastReplay = data;
+      renderReplay();
+      $("handoff-status").textContent = `Deterministic replay complete for ${traceId} (0 Gemini calls).`;
+    } catch (err) {
+      if (seq !== state.replaySeq || err.name === "AbortError") return;
+      showAlert(`Replay failed: ${err.message}`, "bad");
+      $("handoff-status").textContent = `Replay failed: ${err.message}`;
+    } finally {
+      if (seq === state.replaySeq) {
+        state.replayBusy = false;
+        state.replayAbort = null;
+        btn.disabled = state.busy || !state.lastTrace;
+        btn.textContent = "Replay captured call on V1 · V2 · V3 (0 model calls)";
+      }
     }
   }
 
   async function analyzeInToolClash() {
-    if (!state.lastTrace) return;
+    if (!state.lastTrace || state.busy) return;
     const btn = $("analyze-btn");
     btn.disabled = true;
     btn.textContent = "Creating trace…";
@@ -278,11 +505,15 @@
         method: "POST",
         body: JSON.stringify({ session_id: state.sessionId }),
       });
+      if (!data || !isSafeHttpUrl(data.toolclash_url)) {
+        throw new Error("Server returned an invalid or unsafe ToolClash handoff URL.");
+      }
       $("handoff-status").textContent = `Trace ${data.trace_id} saved (${data.trace_backend}). Opening ToolClash…`;
       window.location.href = data.toolclash_url;
     } catch (err) {
+      showAlert(`Handoff failed: ${err.message}`, "bad");
       $("handoff-status").textContent = `Handoff failed: ${err.message}`;
-      btn.disabled = false;
+      btn.disabled = !state.lastTrace || state.busy;
       btn.textContent = "Analyze in ToolClash →";
     }
   }
@@ -296,6 +527,7 @@
     });
     $("reset-btn").addEventListener("click", resetDemo);
     $("analyze-btn").addEventListener("click", analyzeInToolClash);
+    $("replay-versions-btn").addEventListener("click", replayAcrossVersions);
     $("chat-form").addEventListener("submit", (e) => {
       e.preventDefault();
       sendPrompt($("chat-input").value);
@@ -305,6 +537,7 @@
       const data = await apiJson("/api/state");
       applyState(data);
     } catch (err) {
+      showAlert(`Could not load store state: ${err.message}`, "bad");
       $("handoff-status").textContent = `Could not load store state: ${err.message}`;
     }
   }

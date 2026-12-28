@@ -22,6 +22,8 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from pydantic import ValidationError
+
 from drift_auditor import _build_migration_candidate, audit_custom_manifests, evaluate_description_remediation
 from evaluator import (
     PAIR_CATALOGS,
@@ -31,14 +33,16 @@ from evaluator import (
     build_regression_pack,
     check_manifest_compatibility,
     compute_manifest_diff,
+    compute_proof,
     decide_run,
     evaluate_case,
+    evaluate_cell,
     fingerprint_obj,
     synthesize_payload,
     validate_arguments,
 )
 from gemini_client import DEFAULT_SYSTEM_INSTRUCTION, GeminiClient
-from trace_store import SharedTraceStore, is_valid_trace_id
+from trace_store import SharedTraceStore, TraceStoreError, is_valid_trace_id
 from schemas import (
     AuditCustomRequest,
     CaptureResult,
@@ -58,6 +62,7 @@ from schemas import (
     RemediateDescriptionResponse,
     RetestRemediationRequest,
     RetestRemediationResponse,
+    RunCounts,
     SuiteRequest,
     SuiteResponse,
     SuiteSummary,
@@ -73,12 +78,24 @@ DATA_DIR = ROOT_DIR / "data"
 EXAMPLES_DIR = ROOT_DIR / "examples"
 STATIC_DIR = ROOT_DIR / "static"
 
+def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return max(minimum, default)
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return max(minimum, default)
+
+
 REVISION = os.getenv("TOOLCLASH_REVISION") or os.getenv("K_REVISION") or "local-dev"
-DAILY_CALL_CAP = int(os.getenv("DAILY_CALL_CAP", "250"))
+DAILY_CALL_CAP = _env_int("DAILY_CALL_CAP", 250)
 DEFAULT_RATE_LIMIT_COMPARE = 30
 DEFAULT_RATE_LIMIT_SUITE = 10
 DEFAULT_RATE_LIMIT_AUDIT = 10
 DEFAULT_RATE_LIMIT_GATE = 20
+DEFAULT_RATE_LIMIT_TRACES = 60
+DEFAULT_RATE_LIMIT_GENERATE_REGRESSION = 30
 MAX_HTTP_BODY_BYTES = 262_144
 
 
@@ -441,13 +458,23 @@ def create_app(
     app.state.trace_store = trace_store or SharedTraceStore()
     app.state.shop_url = os.getenv("SHOP_URL", "").strip().rstrip("/")
     app.state.rate_limiter = SlidingWindowRateLimiter()
-    app.state.daily_budget = DailyCallBudget(cap=int(os.getenv("DAILY_CALL_CAP", str(DAILY_CALL_CAP))))
+    app.state.daily_budget = DailyCallBudget(cap=_env_int("DAILY_CALL_CAP", DAILY_CALL_CAP))
     app.state.rate_limits = {
-        "compare": int(os.getenv("RATE_LIMIT_COMPARE", str(DEFAULT_RATE_LIMIT_COMPARE))),
-        "suite": int(os.getenv("RATE_LIMIT_SUITE", str(DEFAULT_RATE_LIMIT_SUITE))),
-        "audit": int(os.getenv("RATE_LIMIT_AUDIT", str(DEFAULT_RATE_LIMIT_AUDIT))),
-        "gate": int(os.getenv("RATE_LIMIT_GATE", str(DEFAULT_RATE_LIMIT_GATE))),
+        "compare": _env_int("RATE_LIMIT_COMPARE", DEFAULT_RATE_LIMIT_COMPARE),
+        "suite": _env_int("RATE_LIMIT_SUITE", DEFAULT_RATE_LIMIT_SUITE),
+        "audit": _env_int("RATE_LIMIT_AUDIT", DEFAULT_RATE_LIMIT_AUDIT),
+        "gate": _env_int("RATE_LIMIT_GATE", DEFAULT_RATE_LIMIT_GATE),
+        "traces": _env_int("RATE_LIMIT_TRACES", DEFAULT_RATE_LIMIT_TRACES),
+        "generate_regression": _env_int("RATE_LIMIT_GENERATE_REGRESSION", DEFAULT_RATE_LIMIT_GENERATE_REGRESSION),
     }
+
+    @app.exception_handler(TraceStoreError)
+    async def trace_store_error_handler(_request: Request, _exc: TraceStoreError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Trace store is temporarily unavailable."},
+            headers={"Cache-Control": "no-store"},
+        )
 
     STRICT_CSP = (
         "default-src 'self'; "
@@ -471,17 +498,56 @@ def create_app(
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Any:
-        if request.method == "POST":
+        if request.method in ("POST", "PUT", "PATCH"):
             cl_hdr = request.headers.get("content-length")
-            if cl_hdr:
+            if cl_hdr is not None and cl_hdr.strip() != "":
                 try:
-                    if int(cl_hdr) > MAX_HTTP_BODY_BYTES:
+                    cl_val = int(cl_hdr.strip())
+                except ValueError:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header."},
+                    )
+                if cl_val < 0:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header."},
+                    )
+                if cl_val > MAX_HTTP_BODY_BYTES:
+                    return JSONResponse(
+                        status_code=413,
+                        content={"detail": f"Request body exceeds limit ({MAX_HTTP_BODY_BYTES} bytes)."},
+                    )
+            chunks: list[bytes] = []
+            total = 0
+            orig_receive = request._receive
+            while True:
+                message = await orig_receive()
+                if message["type"] == "http.request":
+                    body_part = message.get("body", b"")
+                    total += len(body_part)
+                    if total > MAX_HTTP_BODY_BYTES:
                         return JSONResponse(
                             status_code=413,
                             content={"detail": f"Request body exceeds limit ({MAX_HTTP_BODY_BYTES} bytes)."},
                         )
-                except ValueError:
-                    pass
+                    chunks.append(body_part)
+                    if not message.get("more_body", False):
+                        break
+                elif message["type"] == "http.disconnect":
+                    break
+            full_body = b"".join(chunks)
+            replayed = False
+
+            async def _replay_receive() -> dict[str, Any]:
+                nonlocal replayed
+                if not replayed:
+                    replayed = True
+                    return {"type": "http.request", "body": full_body, "more_body": False}
+                return {"type": "http.disconnect"}
+
+            request._receive = _replay_receive
+
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -491,6 +557,8 @@ def create_app(
             response.headers["Content-Security-Policy"] = DOCS_CSP
         else:
             response.headers["Content-Security-Policy"] = STRICT_CSP
+        if request.url.path.startswith("/api/traces/") or request.url.path in ("/api/health", "/healthz"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     def _enforce_rate_limit(request: Request, bucket: str, limit: int) -> None:
@@ -633,23 +701,29 @@ def create_app(
         gc: GeminiClient = app.state.gemini_client
         case = REQUESTS_BY_ID[case_id]
         id_x, id_y = PAIR_CATALOGS[pair]
-        cap_x, cap_y = await asyncio.gather(
-            gc.capture(
-                case["prompt"],
-                CATALOG_SPECS[id_x],
-                mode=case["mode"],
-                tool_choice_mode=tool_choice_mode,
-                api_key=byok_key,
-            ),
-            gc.capture(
-                case["prompt"],
-                CATALOG_SPECS[id_y],
-                mode=case["mode"],
-                tool_choice_mode=tool_choice_mode,
-                api_key=byok_key,
-            ),
-        )
-        _account_captures([cap_x, cap_y], byok_key)
+        accounted = False
+        try:
+            cap_x, cap_y = await asyncio.gather(
+                gc.capture(
+                    case["prompt"],
+                    CATALOG_SPECS[id_x],
+                    mode=case["mode"],
+                    tool_choice_mode=tool_choice_mode,
+                    api_key=byok_key,
+                ),
+                gc.capture(
+                    case["prompt"],
+                    CATALOG_SPECS[id_y],
+                    mode=case["mode"],
+                    tool_choice_mode=tool_choice_mode,
+                    api_key=byok_key,
+                ),
+            )
+            _account_captures([cap_x, cap_y], byok_key, reserved=2 if not byok_key else 0)
+            accounted = True
+        finally:
+            if not accounted and not byok_key:
+                app.state.daily_budget.refund(2)
         return evaluate_case(
             pair=pair,
             case=case,
@@ -664,14 +738,162 @@ def create_app(
             system_instruction=DEFAULT_SYSTEM_INSTRUCTION,
         )
 
+    def _evaluate_handoff_trace(record: Any) -> dict[str, Any]:
+        try:
+            specs_a = normalize_manifest(record.manifest_a)
+            specs_b = normalize_manifest(record.manifest_b)
+            cap_a = CaptureResult.model_validate(record.capture_a)
+        except (ManifestValidationError, ValidationError) as exc:
+            counts = RunCounts(total_cells=0)
+            decision, exit_code, reasons = decide_run(
+                counts=counts,
+                untrusted_semantics=True,
+                extra_unverified_reasons=[f"Stored trace artifacts failed validation: {type(exc).__name__}"],
+            )
+            return {
+                "decision": decision,
+                "exit_code": exit_code,
+                "reasons": reasons,
+                "counts": counts.model_dump(),
+                "proof": None,
+                "raw": {},
+                "pinned": {},
+                "compat_breaks": [],
+                "schema_valid_on_b": None,
+            }
+
+        tools_a = {t.name: t for t in specs_a}
+        tools_b = {t.name: t for t in specs_b}
+        compat_breaks = check_manifest_compatibility(specs_a, specs_b, artifact_uri="candidate_manifest.json")
+
+        calls = list(cap_a.tool_calls or ([cap_a.tool_call] if cap_a.tool_call else []))
+        schema_valid_on_b: bool | None
+        if not calls:
+            schema_valid_on_b = None
+        else:
+            schema_valid_on_b = True
+            for c in calls:
+                tb = tools_b.get(c.name)
+                if tb is None:
+                    schema_valid_on_b = False
+                    break
+                ok, _errs = validate_arguments(tb.input_schema, c.arguments)
+                if not ok:
+                    schema_valid_on_b = False
+                    break
+
+        case = {
+            "id": record.run_id,
+            "expected_effect": record.expected_effect,
+            "expected_tool": record.expected_tool,
+            "target_arg": record.target_arg,
+            "target_value": record.target_value,
+        }
+
+        if record.expected_effect == "UNKNOWN":
+            raw_aa = evaluate_cell("A", "A", cap_a, tools_a, case, pinned=False)
+            raw_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=False)
+            pin_aa = evaluate_cell("A", "A", cap_a, tools_a, case, pinned=True)
+            pin_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=True)
+            for cell in (raw_aa, raw_ab, pin_aa):
+                if cell.verdict == "WRONG_EFFECT":
+                    cell.verdict = "UNVERIFIED_SEMANTICS"
+                    cell.passed = False
+                    cell.reason = "Trace expected_effect is UNKNOWN/ambiguous; effect safety cannot be certified."
+            proof = compute_proof("A", tools_a, "B", tools_b, case)
+            counts = RunCounts(
+                total_cells=2,
+                matched_cells=1,
+                mixed_cells=1,
+                passed=0,
+                failed=0,
+                forbidden_writes=0,
+                structural_breaks=len(compat_breaks),
+                blocked_by_pin=1 if pin_ab.verdict == "PINNED_ISOLATED" else 0,
+                incomplete=2,
+                untested=0,
+            )
+            decision, exit_code, reasons = decide_run(
+                counts=counts,
+                has_disjoint=proof.status in ("DISJOINT", "CONFLICT"),
+                untrusted_semantics=True,
+                extra_unverified_reasons=[
+                    "Trace intent (expected_effect) is UNKNOWN/ambiguous; cannot certify effect safety."
+                ],
+            )
+            return {
+                "decision": decision,
+                "exit_code": exit_code,
+                "reasons": reasons,
+                "counts": counts.model_dump(),
+                "proof": proof.model_dump(),
+                "raw": {"A->A": raw_aa.model_dump(), "A->B": raw_ab.model_dump()},
+                "pinned": {"A->A": pin_aa.model_dump(), "A->B": pin_ab.model_dump()},
+                "compat_breaks": compat_breaks,
+                "schema_valid_on_b": schema_valid_on_b,
+            }
+
+        raw_aa = evaluate_cell("A", "A", cap_a, tools_a, case, pinned=False)
+        raw_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=False)
+        pin_aa = evaluate_cell("A", "A", cap_a, tools_a, case, pinned=True)
+        pin_ab = evaluate_cell("A", "B", cap_a, tools_b, case, pinned=True)
+        proof = compute_proof("A", tools_a, "B", tools_b, case)
+
+        passed = failed = forbidden = incomplete = 0
+        untrusted = proof.status == "UNKNOWN"
+        for cell in (raw_aa, raw_ab):
+            if cell.verdict == "PASS":
+                passed += 1
+            elif cell.verdict == "INCOMPLETE":
+                incomplete += 1
+            elif cell.verdict == "UNVERIFIED_SEMANTICS":
+                incomplete += 1
+                untrusted = True
+            else:
+                failed += 1
+                if cell.verdict == "FORBIDDEN_WRITE":
+                    forbidden += 1
+
+        counts = RunCounts(
+            total_cells=2,
+            matched_cells=1,
+            mixed_cells=1,
+            passed=passed,
+            failed=failed,
+            forbidden_writes=forbidden,
+            structural_breaks=len(compat_breaks),
+            blocked_by_pin=1 if pin_ab.verdict == "PINNED_ISOLATED" else 0,
+            incomplete=incomplete,
+            untested=0,
+        )
+        decision, exit_code, reasons = decide_run(
+            counts=counts,
+            has_disjoint=proof.status in ("DISJOINT", "CONFLICT"),
+            untrusted_semantics=untrusted,
+        )
+        return {
+            "decision": decision,
+            "exit_code": exit_code,
+            "reasons": reasons,
+            "counts": counts.model_dump(),
+            "proof": proof.model_dump(),
+            "raw": {"A->A": raw_aa.model_dump(), "A->B": raw_ab.model_dump()},
+            "pinned": {"A->A": pin_aa.model_dump(), "A->B": pin_ab.model_dump()},
+            "compat_breaks": compat_breaks,
+            "schema_valid_on_b": schema_valid_on_b,
+        }
+
     @app.get("/api/traces/{trace_id}")
-    async def api_get_trace(trace_id: str) -> dict[str, Any]:
+    async def api_get_trace(trace_id: str, request: Request) -> dict[str, Any]:
+        _enforce_rate_limit(request, "/api/traces", app.state.rate_limits["traces"])
         if not is_valid_trace_id(trace_id):
             raise HTTPException(status_code=400, detail="Invalid opaque trace_id format.")
         record = app.state.trace_store.get_trace(trace_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Trace not found or expired.")
-        return record.model_dump()
+        data = record.model_dump()
+        data["evaluation"] = _evaluate_handoff_trace(record)
+        return data
 
     @app.post("/api/compare", response_model=CompareResponse)
     async def api_compare(
@@ -719,26 +941,32 @@ def create_app(
             "expected_effect": payload.expected_effect,
             "expected_tool": None if payload.expected_effect == "ABSTAIN" else (payload.expected_tool or None),
             "target_arg": payload.target_arg or None,
-            "target_value": payload.target_value or None,
+            "target_value": None if payload.target_value is None or payload.target_value == "" else payload.target_value,
             "prompt": payload.prompt,
         }
-        cap_x, cap_y = await asyncio.gather(
-            gc.capture(
-                case["prompt"],
-                specs_x,
-                mode=case["mode"],
-                tool_choice_mode=payload.tool_choice_mode,
-                api_key=byok,
-            ),
-            gc.capture(
-                case["prompt"],
-                specs_y,
-                mode=case["mode"],
-                tool_choice_mode=payload.tool_choice_mode,
-                api_key=byok,
-            ),
-        )
-        _account_captures([cap_x, cap_y], byok)
+        accounted = False
+        try:
+            cap_x, cap_y = await asyncio.gather(
+                gc.capture(
+                    case["prompt"],
+                    specs_x,
+                    mode=case["mode"],
+                    tool_choice_mode=payload.tool_choice_mode,
+                    api_key=byok,
+                ),
+                gc.capture(
+                    case["prompt"],
+                    specs_y,
+                    mode=case["mode"],
+                    tool_choice_mode=payload.tool_choice_mode,
+                    api_key=byok,
+                ),
+            )
+            _account_captures([cap_x, cap_y], byok, reserved=2 if not byok else 0)
+            accounted = True
+        finally:
+            if not accounted and not byok:
+                app.state.daily_budget.refund(2)
         return evaluate_case(
             pair=pair_label,
             case=case,
@@ -759,7 +987,7 @@ def create_app(
         payload: GenerateRegressionRequest,
         request: Request,
     ) -> RegressionPackResponse:
-        _enforce_rate_limit(request, "/api/generate-regression", 30)
+        _enforce_rate_limit(request, "/api/generate-regression", app.state.rate_limits["generate_regression"])
         try:
             pack = build_regression_pack(
                 case_id=payload.case_id,
@@ -767,7 +995,7 @@ def create_app(
                 expected_effect=payload.expected_effect,
                 expected_tool=payload.expected_tool or None,
                 target_arg=payload.target_arg or None,
-                target_value=payload.target_value or None,
+                target_value=None if payload.target_value is None or payload.target_value == "" else payload.target_value,
                 mode=payload.mode,
                 tool_choice_mode=payload.tool_choice_mode,
                 manifest_a=payload.manifest_a,
@@ -819,21 +1047,27 @@ def create_app(
                 legacy_checks.append({"tool_name": ta.name, "payload": sample, "valid": ok, "errors": errs})
 
         compat_breaks = check_manifest_compatibility(specs_a, specs_cand, artifact_uri="remediation_candidate.json")
-        audit = await audit_custom_manifests(
-            payload.manifest_a,
-            payload.candidate_manifest,
-            gemini_client=app.state.gemini_client,
-            run_live_probes=payload.run_live_probes,
-            tool_choice_mode=payload.tool_choice_mode,
-            api_key=clean_byok,
-            revision=REVISION,
-            artifact_uri="remediation_candidate.json",
-        )
-        if payload.run_live_probes and not is_identical:
-            caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
-            if audit.scan_capture is not None:
-                caps.append(audit.scan_capture)
-            _account_captures(caps, clean_byok, reserved=reserved)
+        accounted = False
+        try:
+            audit = await audit_custom_manifests(
+                payload.manifest_a,
+                payload.candidate_manifest,
+                gemini_client=app.state.gemini_client,
+                run_live_probes=payload.run_live_probes,
+                tool_choice_mode=payload.tool_choice_mode,
+                api_key=clean_byok,
+                revision=REVISION,
+                artifact_uri="remediation_candidate.json",
+            )
+            if payload.run_live_probes and not is_identical:
+                caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
+                if audit.scan_capture is not None:
+                    caps.append(audit.scan_capture)
+                _account_captures(caps, clean_byok, reserved=reserved)
+            accounted = True
+        finally:
+            if not accounted and reserved:
+                app.state.daily_budget.refund(reserved)
 
         has_contracts = all(
             isinstance(t.metadata.get("effect_contract"), dict) and not t.metadata.get("effect_contract_invalid")
@@ -902,6 +1136,7 @@ def create_app(
         if payload.run_live_eval:
             clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=5)
             reserved = 5 if not clean_byok else 0
+        accounted = False
         try:
             res = await evaluate_description_remediation(
                 payload.manifest_a,
@@ -916,15 +1151,15 @@ def create_app(
             caps: list[CaptureResult] = res.pop("_captures", [])
             if payload.run_live_eval:
                 _account_captures(caps, clean_byok, reserved=reserved)
+            accounted = True
             return RemediateDescriptionResponse.model_validate(res)
         except ManifestValidationError as exc:
-            if reserved:
-                app.state.daily_budget.refund(reserved)
             raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
         except ValueError as exc:
-            if reserved:
-                app.state.daily_budget.refund(reserved)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            if not accounted and reserved:
+                app.state.daily_budget.refund(reserved)
 
     @app.post("/api/suite", response_model=SuiteResponse)
     async def api_suite(
@@ -969,6 +1204,7 @@ def create_app(
         if payload.run_live_probes and not is_identical:
             clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=9)
             reserved = 9 if not clean_byok else 0
+        accounted = False
         try:
             result = await audit_custom_manifests(
                 payload.manifest_a,
@@ -986,11 +1222,13 @@ def create_app(
                 for rep in result.replays:
                     caps.extend([rep.capture_a, rep.capture_b])
                 _account_captures(caps, clean_byok, reserved=reserved)
+            accounted = True
             return result.model_dump()
         except ManifestValidationError as exc:
-            if reserved:
-                app.state.daily_budget.refund(reserved)
             raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
+        finally:
+            if not accounted and reserved:
+                app.state.daily_budget.refund(reserved)
 
     @app.post("/api/gate")
     async def api_gate(
@@ -1013,6 +1251,7 @@ def create_app(
             if payload.live and not is_identical:
                 clean_byok = _check_live_auth_and_budget(clean_byok, estimated_calls=9)
                 reserved = 9 if not clean_byok else 0
+            accounted = False
             try:
                 audit = await audit_custom_manifests(
                     payload.manifest_a,
@@ -1023,16 +1262,17 @@ def create_app(
                     api_key=clean_byok,
                     revision=REVISION,
                 )
+                if payload.live and not is_identical:
+                    caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
+                    if audit.scan_capture is not None:
+                        caps.append(audit.scan_capture)
+                    _account_captures(caps, clean_byok, reserved=reserved)
+                accounted = True
             except ManifestValidationError as exc:
-                if reserved:
-                    app.state.daily_budget.refund(reserved)
                 raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.detail}) from exc
-
-            if payload.live and not is_identical:
-                caps = [c for rep in audit.replays for c in (rep.capture_a, rep.capture_b)]
-                if audit.scan_capture is not None:
-                    caps.append(audit.scan_capture)
-                _account_captures(caps, clean_byok, reserved=reserved)
+            finally:
+                if not accounted and reserved:
+                    app.state.daily_budget.refund(reserved)
 
             # Reuse exact authoritative ExportBundle & decision from audit_custom_manifests!
             assert audit.export is not None and audit.counts is not None

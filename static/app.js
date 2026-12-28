@@ -16,17 +16,20 @@
     suiteSearch: "",
     byokKey: "",
     bootstrap: null,
+    traceId: null,
+    serverModel: "",
 
     // Playground replay model
     exampleKey: "ecommerce",
     pgBase: null,
     pgCase: null,
     pgSourceLabel: "Authored example",
-    pgSourceKind: "example", // "example" | "live" | "imported" | "edited"
-    pgCapture: null, // Immutable live /api/explore response
+    pgSourceKind: "example", // "example" | "live" | "captured" | "deterministic" | "imported" | "edited" | "unverified"
+    pgCapture: null, // Immutable live /api/explore or handoff response
     pgCaptureMeta: null, // Resolved side metadata (single/multi/abstain/incomplete/wrong_tool)
     pgCaptureSide: "A",
     pgOriginCase: null,
+    pgHandoff: null, // Captured handoff context & proof strip metadata
     pgLastReport: null,
     pgHasReplayed: false,
     pgRegressionPack: null,
@@ -42,6 +45,9 @@
     remediationStale: false,
     auditReqSeq: 0,
     auditAbort: null,
+    auditEditVersion: 0,
+    retestSeq: 0,
+    descRemedSeq: 0,
 
     // Test Suite strict isolated live stores (keyed by `${pair}:${toolChoice}`)
     liveCasesByKey: {},
@@ -50,7 +56,7 @@
     suiteAbort: null,
   };
 
-  const inFlight = { capture: false, suite: false, audit: false, retest: false, descRemed: false };
+  const inFlight = { capture: false, suite: false, audit: false, retest: false, descRemed: false, saveReg: false };
 
   const BUILTIN_EXAMPLES = {
     ecommerce: {
@@ -198,7 +204,8 @@
   }
 
   function parseTargetInput(raw, referenceValue) {
-    const trimmed = String(raw || "").trim();
+    if (raw === null || raw === undefined) return "";
+    const trimmed = String(raw).trim();
     if (typeof referenceValue === "number" && /^-?\d+(\.\d+)?$/.test(trimmed)) {
       return Number(trimmed);
     }
@@ -239,6 +246,7 @@
     p.set("pin", state.pin ? "1" : "0");
     p.set("mode", state.toolChoice);
     p.set("source", state.source);
+    if (state.traceId) p.set("trace", state.traceId);
     if (state.exampleKey && state.exampleKey !== "custom") p.set("example", state.exampleKey);
     window.history.replaceState(null, "", `${window.location.pathname}?${p.toString()}`);
   }
@@ -251,6 +259,7 @@
       const { ok, data } = await readJsonOrError(resp);
       if (!ok || !data) throw new Error("Health unavailable");
       dot.className = data.gemini_configured ? "status-dot ok" : "status-dot";
+      state.serverModel = data.model || state.serverModel;
       const used = data.daily_calls_used ?? 0;
       const cap = data.daily_call_cap ?? 0;
       txt.textContent = `${data.model || "gemini"} · ${data.verified_live_calls || 0} live · ${used}/${cap}`;
@@ -287,7 +296,7 @@
       throw new Error("Selector and targetKey must be distinct field names.");
     }
     if (!isDict(c.arguments)) throw new Error("Arguments must be a JSON object.");
-    if (!["READ", "WRITE", "ABSTAIN"].includes(c.intent)) throw new Error("Expected effect must be READ, WRITE, or ABSTAIN.");
+    if (!["READ", "WRITE", "ABSTAIN", "UNKNOWN"].includes(c.intent)) throw new Error("Expected effect must be READ, WRITE, ABSTAIN, or UNKNOWN.");
     if (!isDict(c.current) || !isDict(c.proposed)) throw new Error("Both current and proposed operation maps are required.");
     const keys = [...new Set([...Object.keys(c.current), ...Object.keys(c.proposed)])];
     if (!keys.length) throw new Error("Provide at least one selector mapping.");
@@ -483,8 +492,22 @@
       }
       const selVal = argsObj[c.selector];
       const targetVal = argsObj[c.targetKey];
-      const keyStr = typeof selVal === "string" ? selVal : (typeof selVal === "number" || typeof selVal === "boolean" ? String(selVal) : null);
+      const keyStr = typeof selVal === "string"
+        ? selVal
+        : (typeof selVal === "number" || typeof selVal === "boolean"
+          ? String(selVal)
+          : (selVal === null ? "null" : null));
       const op = keyStr !== null && hasOwn(map, keyStr) ? map[keyStr] : null;
+
+      if (c.intent === "UNKNOWN") {
+        return {
+          grade: "unknown",
+          verdict: "UNVERIFIED_SEMANTICS",
+          effect: op ? op[0] : "UNKNOWN",
+          operation: op ? op[1] : (toolName || null),
+          reason: "Expected effect is ambiguous (UNKNOWN); manual review required.",
+        };
+      }
 
       if (c.intent === "ABSTAIN") {
         if (op) {
@@ -716,6 +739,9 @@
         if (match.length !== 1 || !ec || !isDict(ec.mapping) || !ec.discriminator) {
           throw new Error("Both manifests must declare an explicit discriminator mapping.");
         }
+        if (hasOwn(ec, "default") && ec.default !== undefined && ec.default !== null) {
+          throw new Error("Imported contract uses unsupported x_effect_contract.default; declare explicit mapping entries.");
+        }
         return {
           selector: ec.discriminator,
           map: Object.fromEntries(Object.entries(ec.mapping).map(([k, v]) => [k, [v.effect, v.operation]])),
@@ -753,9 +779,19 @@
   function updateProvenancePill() {
     const pill = $("pg-provenance-pill");
     const mapChanged = state.pgOriginCase && state.pgCase && !deepEqual(state.pgOriginCase.proposed, state.pgCase.proposed);
-    if (state.pgCapture && state.pgSourceKind === "live") {
+    if (state.pgSourceKind === "live" && state.pgCapture) {
       pill.className = mapChanged ? "provenance-pill prov-edited" : "provenance-pill prov-live";
       pill.textContent = mapChanged ? "Live call · Edited map" : "Live Gemini capture";
+      return;
+    }
+    if (state.pgSourceKind === "captured") {
+      pill.className = mapChanged ? "provenance-pill prov-edited" : "provenance-pill prov-captured";
+      pill.textContent = mapChanged ? "Captured trace · Edited map" : "Captured trace";
+      return;
+    }
+    if (state.pgSourceKind === "deterministic") {
+      pill.className = "provenance-pill prov-deterministic";
+      pill.textContent = "Deterministic replay";
       return;
     }
     if (state.pgSourceKind === "imported") {
@@ -766,6 +802,11 @@
     if (state.pgSourceKind === "edited") {
       pill.className = "provenance-pill prov-edited";
       pill.textContent = mapChanged ? "Edited call & map" : "Manually edited call";
+      return;
+    }
+    if (state.pgSourceKind === "unverified") {
+      pill.className = "provenance-pill prov-unverified";
+      pill.textContent = "Unverified source";
       return;
     }
     pill.className = "provenance-pill prov-example";
@@ -783,21 +824,67 @@
   }
 
   function syncPairButtons() {
-    document.querySelectorAll("#pg-pair-toggle .seg-btn, #suite-pair-toggle .seg-btn").forEach((b) => {
+    const isCustom = state.exampleKey === "custom";
+    document.querySelectorAll("#pg-pair-toggle .seg-btn").forEach((b) => {
+      const on = b.dataset.pair === state.pair;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.disabled = isCustom;
+      b.title = isCustom
+        ? "Custom handoff or imported pair is fixed"
+        : (b.dataset.pair === "AC" ? "Compatible control (A → C)" : "Drifting candidate (A → B)");
+    });
+    document.querySelectorAll("#suite-pair-toggle .seg-btn").forEach((b) => {
       const on = b.dataset.pair === state.pair;
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    $("pg-ver-b-name").textContent = state.pair === "AC" ? "Compatible (C)" : "Proposed (B)";
+    $("pg-ver-b-name").textContent = state.pair === "AC" ? "Compatible" : "Proposed";
+  }
+
+  function renderHandoffContext() {
+    const host = $("pg-handoff-context");
+    if (!host) return;
+    clearChildren(host);
+    const h = state.pgHandoff;
+    if (!h) {
+      host.classList.add("hidden");
+      return;
+    }
+    host.classList.remove("hidden");
+
+    const metaRow = el("div", "handoff-meta-row");
+    const items = [
+      ["Source", `${h.sourceApp} · ${h.runId}`],
+      ["Route", `${h.callerVersion} → ${h.handlerVersion}`],
+      ["Cart", `${h.cartBefore} → ${h.cartAfter}`],
+    ];
+    if (h.singleCaptureNote) items.push(["Capture", h.singleCaptureNote]);
+    for (const [k, v] of items) {
+      const item = el("span", "handoff-meta-item");
+      item.append(el("span", "handoff-meta-key", k), el("span", "mono", v));
+      metaRow.appendChild(item);
+    }
+    host.appendChild(metaRow);
+
+    host.appendChild(el("div", "handoff-proof-title", "Why Schema Validation Missed This"));
+    const strip = el("div", "handoff-proof-strip");
+    for (const line of h.proofLines || []) {
+      const cls = line.tone === "pass" ? "proof-line proof-pass" : (line.tone === "fail" ? "proof-line proof-fail" : "proof-line proof-warn");
+      strip.appendChild(el("div", cls, line.text));
+    }
+    host.appendChild(strip);
   }
 
   function loadPlaygroundExample(key, keepSource = false) {
     const ex = BUILTIN_EXAMPLES[key];
     if (!ex) return;
     state.exampleKey = key;
+    state.traceId = null;
     $("example-select").value = key;
     const next = copy(ex);
     if (state.pair === "AC") next.proposed = copy(next.current);
+    syncPairButtons();
     loadPlaygroundCase(next, "example", "Authored example", keepSource);
     renderQuickPrompts(ex.samples || []);
   }
@@ -822,7 +909,7 @@
     }
   }
 
-  function loadPlaygroundCase(nextCase, sourceKind, label, keepCapture = false) {
+  function loadPlaygroundCase(nextCase, sourceKind, label, keepCapture = false, preloaded = null) {
     validateCase(nextCase);
     if (state.pgAbort) { state.pgAbort.abort(); state.pgAbort = null; }
     state.pgReqSeq++;
@@ -832,10 +919,34 @@
     state.pgSourceLabel = label;
     state.pgHasReplayed = false;
     state.pgRegressionPack = null;
-    if (!keepCapture) {
+    if (preloaded && preloaded.capture) {
+      state.pgCapture = preloaded.capture;
+      state.pgOriginCase = copy(preloaded.originCase || nextCase);
+      state.pgCaptureSide = preloaded.side || "A";
+      state.pgHandoff = preloaded.handoff || null;
+      const expectedTool = state.pgCase.intent !== "ABSTAIN" ? state.pgCase.tool : null;
+      const resolved = resolveCapturedSide(state.pgCapture, state.pgCaptureSide, expectedTool);
+      state.pgCaptureMeta = resolved;
+      $("pg-capture-side").value = state.pgCaptureSide;
+      $("pg-capture-side").classList.toggle("hidden", !state.pgCapture.captures || !state.pgCapture.captures.B);
+      if (resolved.kind === "incomplete") {
+        state.pgCase.arguments = {};
+        $("pg-capture-tag").textContent = `invalid (${resolved.status})`;
+      } else if (resolved.kind === "abstain") {
+        state.pgCase.arguments = {};
+        $("pg-capture-tag").textContent = "0 calls (completed)";
+      } else if (resolved.kind === "multi_call") {
+        state.pgCase.arguments = resolved.calls[0] && isDict(resolved.calls[0].arguments) ? copy(resolved.calls[0].arguments) : {};
+        $("pg-capture-tag").textContent = `${resolved.calls.length} calls captured`;
+      } else {
+        state.pgCase.arguments = copy(resolved.calls[0].arguments);
+        $("pg-capture-tag").textContent = resolved.kind === "wrong_tool" ? `wrong tool: ${resolved.calls[0].name}` : "editable";
+      }
+    } else if (!keepCapture) {
       state.pgCapture = null;
       state.pgCaptureMeta = null;
       state.pgOriginCase = null;
+      state.pgHandoff = null;
       $("pg-capture-side").classList.add("hidden");
       $("pg-capture-tag").textContent = "editable";
     }
@@ -847,23 +958,39 @@
     $("pg-target-label").textContent = `Expected ${state.pgCase.targetKey.replace(/_/g, " ")}`;
     $("pg-map-field").textContent = state.pgCase.selector;
     showPgError("");
+    syncPairButtons();
     updateProvenancePill();
+    renderHandoffContext();
     drawMappingTable();
     runLocalReplay(false);
     syncUrl();
   }
 
   function detachLiveCapture(reasonLabel) {
+    state.traceId = null;
     state.pgCapture = null;
     state.pgCaptureMeta = null;
     state.pgOriginCase = null;
+    state.pgHandoff = null;
     state.pgSourceKind = "edited";
     state.pgSourceLabel = reasonLabel;
+    state.pgLastReport = null;
     state.pgRegressionPack = null;
     $("pg-capture-side").classList.add("hidden");
     $("pg-capture-tag").textContent = "editable";
     $("pg-save-reg-btn").disabled = true;
+    const dlBtn = $("ev-dl-trace-btn");
+    if (dlBtn) dlBtn.disabled = true;
+    $("pg-telemetry").textContent = "Local calculation · 0 model calls";
+    const pill = $("pg-status-pill");
+    pill.className = "status-pill status-warn";
+    pill.textContent = "STALE";
+    $("pg-verdict-title").textContent = "Inputs edited — replay to verify";
+    renderHandoffContext();
     updateProvenancePill();
+    renderEvidenceInspector(false);
+    renderEvidenceTab();
+    syncUrl();
   }
 
   function readPlaygroundInputs() {
@@ -1023,7 +1150,8 @@
           const tryBtn = el("button", "btn btn-ghost btn-sm", `Try ${other[0]} →`);
           tryBtn.type = "button";
           tryBtn.addEventListener("click", () => {
-            const targetBtn = document.querySelector(`#pg-map-rows .map-row[data-key="${other[0].replace(/"/g, '\\"')}"] .map-key-btn`);
+            const targetRow = [...document.querySelectorAll("#pg-map-rows .map-row")].find((r) => r.dataset.key === other[0]);
+            const targetBtn = targetRow ? targetRow.querySelector(".map-key-btn") : null;
             if (targetBtn) targetBtn.click();
           });
           covEl.appendChild(tryBtn);
@@ -1131,9 +1259,10 @@
     $("pg-capture-btn").disabled = true;
     $("pg-capture-btn").textContent = "Capturing…";
     const t0 = performance.now();
-    setStatus("Running live Gemini 4 dual-catalog capture (2 calls)…", false, "0s");
+    const modelLabel = state.serverModel || "Gemini";
+    setStatus(`Running live ${modelLabel} dual-catalog capture (2 calls)…`, false, "0s");
     const timer = window.setInterval(() => {
-      setStatus("Running live Gemini 4 dual-catalog capture (2 calls)…", false, `${Math.round((performance.now() - t0) / 1000)}s`);
+      setStatus(`Running live ${modelLabel} dual-catalog capture (2 calls)…`, false, `${Math.round((performance.now() - t0) / 1000)}s`);
     }, 500);
 
     try {
@@ -1221,26 +1350,36 @@
   }
 
   async function saveAsRegressionTest() {
-    if (!state.pgCase) return;
+    if (!state.pgCase || inFlight.saveReg) return;
+    inFlight.saveReg = true;
     const btn = $("pg-save-reg-btn");
     btn.disabled = true;
     btn.textContent = "Generating…";
     try {
       const c = readPlaygroundInputs();
-      const capA = state.pgCapture ? state.pgCapture.captures.A : {
-        status: "OK",
-        source: "authored_fixture",
-        interaction_status: "requires_action",
-        tool_calls: [{ id: "local_a", name: c.tool, arguments: c.arguments }],
-      };
-      const capB = state.pgCapture ? state.pgCapture.captures.B : capA;
+      const isLocalAbstain = !state.pgCapture && c.intent === "ABSTAIN" && Object.keys(c.arguments || {}).length === 0;
+      const capA = state.pgCapture && state.pgCapture.captures ? state.pgCapture.captures.A : (
+        isLocalAbstain
+          ? {
+              status: "OK",
+              source: "authored_fixture",
+              interaction_status: "completed",
+            }
+          : {
+              status: "OK",
+              source: "authored_fixture",
+              interaction_status: "requires_action",
+              tool_calls: [{ id: "local_a", name: c.tool, arguments: c.arguments }],
+            }
+      );
+      const capB = state.pgCapture && state.pgCapture.captures ? (state.pgCapture.captures.B ?? null) : null;
       const body = {
         case_id: state.pgCapture ? state.pgCapture.run_id : `PG_${c.tool.toUpperCase()}`,
         prompt: c.prompt || `Verify ${c.tool}`,
         expected_effect: c.intent,
         expected_tool: c.intent === "ABSTAIN" ? null : c.tool,
         target_arg: c.targetKey,
-        target_value: c.expectedTarget,
+        target_value: c.expectedTarget === "" ? null : c.expectedTarget,
         tool_choice_mode: state.toolChoice,
         manifest_a: buildSingleToolManifest(c, c.current),
         manifest_b: buildSingleToolManifest(c, c.proposed),
@@ -1252,12 +1391,13 @@
       if (!ok) throw new Error(formatErrorDetail(data, errorText));
       state.pgRegressionPack = data;
       downloadFile(data.filename_py, data.python_test_code, "text/x-python;charset=utf-8");
-      setStatus(`Generated & downloaded ${data.filename_py}. JSON evidence is also available in the Evidence tab.`);
+      setStatus(`Generated regression file ${data.filename_py} — download triggered (allow browser downloads if prompted). JSON evidence is also available in the Evidence tab.`);
       renderEvidenceTab();
     } catch (err) {
       showPgError(err.message);
     } finally {
-      btn.disabled = false;
+      inFlight.saveReg = false;
+      btn.disabled = !state.pgLastReport;
       btn.textContent = "Save as regression test";
     }
   }
@@ -1351,6 +1491,17 @@
     const a = state.auditResult;
     if (!a) { out.classList.add("hidden"); return; }
     out.classList.remove("hidden");
+
+    // 0. Visible Stale Alert across ALL remediation tabs
+    if (state.remediationStale) {
+      const topWarn = el("div", "card stale-warning");
+      topWarn.setAttribute("role", "alert");
+      topWarn.append(
+        el("strong", "", "STALE — inputs or candidate manifest changed"),
+        el("span", "", "Previous audit/retest results may no longer match the editor. Retest or re-run audit before exporting."),
+      );
+      out.appendChild(topWarn);
+    }
 
     // 1. Verdict Summary Card
     const sumCard = el("section", "card");
@@ -1464,6 +1615,7 @@
 
       const retestBox = el("div", "");
       retestBox.id = "remed-retest-box";
+      retestBox.setAttribute("aria-live", "polite");
       if (state.retestResult) {
         const rt = state.retestResult;
         const bv = rt.behavioral_verification || {};
@@ -1478,6 +1630,7 @@
 
       ta.addEventListener("input", () => {
         state.candidateText = ta.value;
+        state.auditEditVersion++;
         state.retestResult = null;
         state.remediationStale = true;
         warn.classList.remove("hidden");
@@ -1504,6 +1657,8 @@
     if (inFlight.descRemed || !state.auditResult) return;
     let ma, mb;
     try { ma = JSON.parse($("manifest-a-input").value); mb = JSON.parse($("manifest-b-input").value); } catch { return; }
+    const seq = ++state.descRemedSeq;
+    const reqEditVer = state.auditEditVersion;
     inFlight.descRemed = true;
     renderAuditOutput();
     try {
@@ -1513,14 +1668,18 @@
         body: JSON.stringify({ manifest_a: ma, manifest_b: mb, run_live_eval: $("audit-live-checkbox").checked, tool_choice_mode: state.toolChoice }),
       });
       const { ok, data, errorText } = await readJsonOrError(resp);
+      if (seq !== state.descRemedSeq || reqEditVer !== state.auditEditVersion) return;
       if (!ok) throw new Error(formatErrorDetail(data, errorText));
       state.descRemedResult = data;
       setStatus(`Description remediation: ${data.status} (schema_unchanged=${data.schema_unchanged}).`);
     } catch (err) {
+      if (seq !== state.descRemedSeq) return;
       setStatus(`Description remediation failed: ${err.message}`, true);
     } finally {
-      inFlight.descRemed = false;
-      renderAuditOutput();
+      if (seq === state.descRemedSeq) {
+        inFlight.descRemed = false;
+        renderAuditOutput();
+      }
     }
   }
 
@@ -1534,6 +1693,8 @@
       setStatus("Candidate JSON is invalid. Fix syntax before retesting.", true);
       return;
     }
+    const seq = ++state.retestSeq;
+    const reqEditVer = state.auditEditVersion;
     inFlight.retest = true;
     renderAuditOutput();
     try {
@@ -1543,16 +1704,20 @@
         body: JSON.stringify({ manifest_a: ma, candidate_manifest: cand, run_live_probes: $("audit-live-checkbox").checked, tool_choice_mode: state.toolChoice }),
       });
       const { ok, data, errorText } = await readJsonOrError(resp);
+      if (seq !== state.retestSeq || reqEditVer !== state.auditEditVersion) return;
       if (!ok) throw new Error(formatErrorDetail(data, errorText));
       state.retestResult = data;
       state.remediationStale = false;
       setStatus(`Candidate retest complete: ${data.decision} (behavioral=${data.behavioral_verification.status}).`);
       renderEvidenceTab();
     } catch (err) {
+      if (seq !== state.retestSeq) return;
       setStatus(`Retest failed: ${err.message}`, true);
     } finally {
-      inFlight.retest = false;
-      renderAuditOutput();
+      if (seq === state.retestSeq) {
+        inFlight.retest = false;
+        renderAuditOutput();
+      }
     }
   }
 
@@ -1569,7 +1734,9 @@
     const b = state.bootstrap;
     if (!b) return;
     document.querySelectorAll("#suite-source-toggle .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.source === state.source);
+      const on = btn.dataset.source === state.source;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
     syncPairButtons();
     syncPinButtons();
@@ -1601,8 +1768,8 @@
       const fx = b.fixtures[state.pair];
       const s = fx.summary;
       pill.className = `status-pill ${s.decision === "PASS_TESTED" ? "status-pass" : "status-hold"}`;
-      pill.textContent = `${s.decision} · FIXTURE`;
-      cov.textContent = `16/16 authored fixtures · ${s.forbidden_writes} forbidden writes · 0 ms (no model calls)`;
+      pill.textContent = state.pin ? `${s.decision} · FIXTURE (PINNED VIEW)` : `${s.decision} · FIXTURE`;
+      cov.textContent = `16/16 authored fixtures · ${s.forbidden_writes} forbidden-write cells across 64 raw cells · 0 ms (no model calls)`;
       reason.textContent = "Example fixtures only. Switch to Live Gemini to run real API evaluations.";
     }
 
@@ -1625,59 +1792,12 @@
 
       shown++;
       const tr = el("tr");
-      tr.tabIndex = 0;
-      tr.setAttribute("role", "button");
-      tr.setAttribute("aria-label", `Inspect case ${cid} in Playground`);
-      tr.appendChild(el("td", "mono", cid));
-      tr.appendChild(el("td", "", req.language));
-      tr.appendChild(el("td", "", req.expected_effect));
-      tr.appendChild(el("td", "", req.prompt));
-      tr.appendChild(el("td", "mono", req.expected_tool || "—"));
-      tr.appendChild(el("td", "mono", rowData ? rowData.proof.status : "—"));
-      const vTd = el("td");
-      const vCls = verdict === "PASS_TESTED" ? "status-pass" : verdict === "HOLD" ? "status-hold" : "status-warn";
-      vTd.appendChild(el("span", `status-pill ${vCls}`, verdict));
-      tr.appendChild(vTd);
-      tr.appendChild(el("td", "col-num mono", rowData && rowData.source === "live" ? `${rowData.latency_ms} ms` : "0 ms"));
-
-      const actTd = el("td");
-      const runOneBtn = el("button", "btn btn-outline btn-sm", "Run live");
-      runOneBtn.type = "button";
-      runOneBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        runOneBtn.disabled = true;
-        runOneBtn.textContent = "Running…";
-        try {
-          const resp = await fetch("/api/compare", {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify({ case_id: cid, pair: state.pair, tool_choice_mode: state.toolChoice }),
-          });
-          const { ok, data, errorText } = await readJsonOrError(resp);
-          if (!ok) throw new Error(formatErrorDetail(data, errorText));
-          const key = storeKey();
-          if (!state.liveCasesByKey[key]) state.liveCasesByKey[key] = {};
-          state.liveCasesByKey[key][cid] = data;
-          // Invalidate cached suite summary so totals can never go stale
-          delete state.liveSuitesByKey[key];
-          state.source = "live";
-          renderSuite();
-          renderEvidenceTab();
-          setStatus(`Ran live case ${cid} (${data.mixed_decision}, ${data.latency_ms} ms). Cached suite summary cleared.`);
-          refreshHealth();
-        } catch (err) {
-          setStatus(`Case ${cid} live run failed: ${err.message}`, true);
-        } finally {
-          runOneBtn.disabled = false;
-          runOneBtn.textContent = "Run live";
-        }
-      });
-      actTd.appendChild(runOneBtn);
-      tr.appendChild(actTd);
+      if (state.pin) tr.classList.add("is-pinned");
 
       const openRow = () => {
         state.caseId = cid;
         state.exampleKey = "ecommerce";
+        state.traceId = null;
         $("example-select").value = "ecommerce";
         const ex = copy(BUILTIN_EXAMPLES.ecommerce);
         ex.prompt = req.prompt;
@@ -1693,23 +1813,80 @@
         ex.arguments = capturedArgs || (req.expected_effect === "ABSTAIN" ? {} : { order_id: ex.expectedTarget, action_code: "0" });
         if (state.pair === "AC") ex.proposed = copy(ex.current);
         const keepLive = !!(rowData && rowData.source === "live");
-        loadPlaygroundCase(ex, keepLive ? "live" : "example", keepLive ? "Live Gemini capture" : "Authored example", false);
-        if (keepLive) {
-          state.pgCapture = rowData;
-          state.pgOriginCase = copy(ex);
-          state.pgCaptureSide = "A";
-          $("pg-capture-side").value = "A";
-          $("pg-capture-side").classList.remove("hidden");
-          applyCapturedSide("A");
-        }
+        renderQuickPrompts(BUILTIN_EXAMPLES.ecommerce.samples || []);
+        loadPlaygroundCase(
+          ex,
+          keepLive ? "live" : "example",
+          keepLive ? "Live Gemini capture" : "Authored example",
+          false,
+          keepLive ? { capture: rowData, originCase: copy(ex), side: "A", handoff: null } : null,
+        );
         switchTab("playground");
       };
-      tr.addEventListener("click", openRow);
-      tr.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          openRow();
+
+      const idTd = el("td", "mono");
+      const idBtn = el("button", "id-link-btn", cid);
+      idBtn.type = "button";
+      idBtn.setAttribute("aria-label", `Inspect case ${cid} in Playground`);
+      idBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openRow();
+      });
+      idTd.appendChild(idBtn);
+      tr.appendChild(idTd);
+      tr.appendChild(el("td", "", req.language));
+      tr.appendChild(el("td", "", req.expected_effect));
+      tr.appendChild(el("td", "", req.prompt));
+      tr.appendChild(el("td", "mono", req.expected_tool || "—"));
+      tr.appendChild(el("td", "mono", rowData ? rowData.proof.status : "—"));
+      const vTd = el("td");
+      const vCls = verdict === "PASS_TESTED" ? "status-pass" : verdict === "HOLD" ? "status-hold" : "status-warn";
+      vTd.appendChild(el("span", `status-pill ${vCls}`, state.pin && verdict !== "UNTESTED" ? `${verdict} · PINNED` : verdict));
+      tr.appendChild(vTd);
+      tr.appendChild(el("td", "col-num mono", rowData && rowData.source === "live" ? `${rowData.latency_ms} ms` : "0 ms"));
+
+      const actTd = el("td");
+      const runOneBtn = el("button", "btn btn-outline btn-sm", "Run live");
+      runOneBtn.type = "button";
+      runOneBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const reqPair = state.pair;
+        const reqTc = state.toolChoice;
+        const reqKey = storeKey(reqPair, reqTc);
+        runOneBtn.disabled = true;
+        runOneBtn.textContent = "Running…";
+        try {
+          const resp = await fetch("/api/compare", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ case_id: cid, pair: reqPair, tool_choice_mode: reqTc }),
+          });
+          const { ok, data, errorText } = await readJsonOrError(resp);
+          if (!ok) throw new Error(formatErrorDetail(data, errorText));
+          if (!state.liveCasesByKey[reqKey]) state.liveCasesByKey[reqKey] = {};
+          state.liveCasesByKey[reqKey][cid] = data;
+          // Invalidate cached suite summary for THAT exact key so totals can never go stale
+          delete state.liveSuitesByKey[reqKey];
+          if (state.pair === reqPair && state.toolChoice === reqTc) {
+            state.source = "live";
+            renderSuite();
+          }
+          renderEvidenceTab();
+          setStatus(`Ran live case ${cid} on ${reqPair}:${reqTc} (${data.mixed_decision}, ${data.latency_ms} ms). Cached suite summary cleared.`);
+          refreshHealth();
+        } catch (err) {
+          setStatus(`Case ${cid} live run failed: ${err.message}`, true);
+        } finally {
+          runOneBtn.disabled = false;
+          runOneBtn.textContent = "Run live";
         }
+      });
+      actTd.appendChild(runOneBtn);
+      tr.appendChild(actTd);
+
+      tr.addEventListener("click", (e) => {
+        if (e.target && e.target.closest && e.target.closest("button, a")) return;
+        openRow();
       });
       tbody.appendChild(tr);
     }
@@ -1768,11 +1945,18 @@
     $("evidence-stale-banner").classList.toggle("hidden", !state.remediationStale);
 
     // Playground
-    $("ev-pg-pill").textContent = state.pgCapture ? "LIVE" : state.pgHasReplayed ? state.pgSourceKind.toUpperCase() : "READY";
-    $("ev-pg-pill").className = `status-pill ${state.pgCapture ? "status-pass" : "status-neutral"}`;
+    const isLiveCap = !!(state.pgCapture && state.pgSourceKind === "live");
+    $("ev-pg-pill").textContent = isLiveCap
+      ? "LIVE"
+      : (state.pgCapture
+        ? state.pgSourceKind.toUpperCase()
+        : (state.pgHasReplayed ? state.pgSourceKind.toUpperCase() : (state.pgSourceKind === "edited" ? "STALE" : "READY")));
+    $("ev-pg-pill").className = `status-pill ${isLiveCap ? "status-pass" : (state.pgSourceKind === "edited" || state.pgSourceKind === "unverified" || state.pgSourceKind === "deterministic" ? "status-warn" : "status-neutral")}`;
     $("ev-pg-desc").textContent = state.pgCapture
-      ? `Captured run ${state.pgCapture.run_id} (${state.pgCapture.model || "gemini"}).`
-      : "Replay or capture in Playground to export JSON traces or standalone regression tests.";
+      ? `Captured run ${state.pgCapture.run_id} (${state.pgCapture.source}${state.pgCapture.model ? ` · ${state.pgCapture.model}` : ""}).`
+      : (state.pgSourceKind === "edited" && !state.pgLastReport
+        ? "Inputs edited — replay in Playground to refresh exportable evidence."
+        : "Replay or capture in Playground to export JSON traces or standalone regression tests.");
     $("ev-dl-trace-btn").disabled = !state.pgLastReport;
     $("ev-dl-pg-py-btn").disabled = !state.pgRegressionPack;
     $("ev-dl-pg-json-btn").disabled = !state.pgRegressionPack;
@@ -1791,7 +1975,10 @@
 
     // Test Suite
     const suiteData = getSuiteData();
-    $("ev-suite-pill").textContent = state.source === "live" ? (suiteData ? suiteData.summary.decision : "NOT RUN") : "FIXTURE";
+    const liveRunCount = Object.keys(state.liveCasesByKey[storeKey()] || {}).length;
+    $("ev-suite-pill").textContent = state.source === "live"
+      ? (suiteData ? suiteData.summary.decision : (liveRunCount > 0 && liveRunCount < 16 ? `PARTIAL (${liveRunCount}/16)` : "NOT RUN"))
+      : "FIXTURE";
     const suiteUsable = !!suiteData && !!(suiteData.export || (suiteData.gate && suiteData.gate.export));
     $("ev-dl-suite-json-btn").disabled = !suiteUsable;
     $("ev-dl-suite-md-btn").disabled = !suiteUsable;
@@ -1841,7 +2028,11 @@
     document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.toolChoice = btn.dataset.tc;
-        document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-pressed", on ? "true" : "false");
+        });
         syncUrl();
         renderSuite();
       });
@@ -1865,6 +2056,8 @@
 
     document.querySelectorAll("#pg-pair-toggle .seg-btn, #suite-pair-toggle .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const isPgBtn = !!btn.closest("#pg-pair-toggle");
+        if (isPgBtn && state.exampleKey === "custom") return;
         state.pair = btn.dataset.pair;
         syncPairButtons();
         if (state.exampleKey && BUILTIN_EXAMPLES[state.exampleKey] && state.pgCase) {
@@ -1938,10 +2131,12 @@
       try {
         const parsed = JSON.parse($("import-json-input").value);
         const unpacked = unpackImportedCase(parsed);
-        loadPlaygroundCase(unpacked, "imported", parsed && parsed.schema_version === "toolclash.regression.v1" ? "Imported regression" : "Imported case");
+        state.traceId = null;
+        state.exampleKey = "custom";
         $("example-opt-custom").hidden = false;
         $("example-select").value = "custom";
-        state.exampleKey = "custom";
+        renderQuickPrompts([]);
+        loadPlaygroundCase(unpacked, "imported", parsed && parsed.schema_version === "toolclash.regression.v1" ? "Imported regression" : "Imported case");
         $("import-dialog").close();
       } catch (err) {
         $("import-error").textContent = err.message;
@@ -1961,14 +2156,20 @@
         const f = $(fileId).files && $(fileId).files[0];
         if (!f) return;
         $(taId).value = await f.text();
+        state.auditEditVersion++;
         if (state.auditResult) {
           state.remediationStale = true;
+          state.retestResult = null;
+          renderAuditOutput();
           renderEvidenceTab();
         }
       });
       $(taId).addEventListener("input", () => {
+        state.auditEditVersion++;
         if (state.auditResult) {
           state.remediationStale = true;
+          state.retestResult = null;
+          renderAuditOutput();
           renderEvidenceTab();
         }
       });
@@ -1991,7 +2192,11 @@
     document.querySelectorAll("#suite-filters .chip-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.suiteFilter = btn.dataset.filter;
-        document.querySelectorAll("#suite-filters .chip-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll("#suite-filters .chip-btn").forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-pressed", on ? "true" : "false");
+        });
         renderSuite();
       });
     });
@@ -2043,7 +2248,11 @@
     bindEvents();
     syncPairButtons();
     syncPinButtons();
-    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tc === state.toolChoice));
+    document.querySelectorAll("#tool-choice-toggle .seg-btn").forEach((b) => {
+      const on = b.dataset.tc === state.toolChoice;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
     loadPlaygroundExample(state.exampleKey);
     switchTab(state.tab);
 
@@ -2072,6 +2281,142 @@
     refreshHealth();
   }
 
+  function buildHandoffState(data) {
+    if (!isDict(data)) throw new Error("Invalid trace payload.");
+    const ma = data.manifest_a;
+    const mb = data.manifest_b;
+    const capA = data.capture_a;
+    const listA = Array.isArray(ma) ? ma : (ma && Array.isArray(ma.tools) ? ma.tools : []);
+    const listB = Array.isArray(mb) ? mb : (mb && Array.isArray(mb.tools) ? mb.tools : []);
+    const calls = capA && Array.isArray(capA.tool_calls)
+      ? capA.tool_calls
+      : (capA && isDict(capA.tool_call) ? [capA.tool_call] : []);
+
+    const expectedToolName = (typeof data.expected_tool === "string" && data.expected_tool.trim())
+      || (calls[0] && typeof calls[0].name === "string" ? calls[0].name.trim() : "");
+    if (!expectedToolName) {
+      throw new Error("Trace is missing expected_tool and contains no tool call name to match.");
+    }
+
+    const matchesA = listA.filter((t) => t && t.name === expectedToolName);
+    const matchesB = listB.filter((t) => t && t.name === expectedToolName);
+    const toolA = matchesA.length === 1 ? matchesA[0] : null;
+    const toolB = matchesB.length === 1 ? matchesB[0] : null;
+    if (!toolA || !toolB || !toolA.x_effect_contract || !toolB.x_effect_contract) {
+      throw new Error(`Trace manifests are missing unambiguous x_effect_contract for tool '${expectedToolName}'.`);
+    }
+
+    const ecA = toolA.x_effect_contract;
+    const ecB = toolB.x_effect_contract;
+    if (!ecA.discriminator || !isDict(ecA.mapping) || !isDict(ecB.mapping)) {
+      throw new Error("Trace x_effect_contract must declare discriminator and mapping objects.");
+    }
+    const toMap = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, [v.effect, v.operation]]));
+    const firstArgs = calls[0] && isDict(calls[0].arguments) ? copy(calls[0].arguments) : {};
+
+    const targetKey = data.target_arg || "sku_id";
+    const hasVal = (v) => v !== undefined && v !== null && v !== "";
+    const expectedTarget = hasVal(data.target_value)
+      ? data.target_value
+      : (hasVal(firstArgs[targetKey]) ? firstArgs[targetKey] : "");
+
+    const intent = ["READ", "WRITE", "ABSTAIN", "UNKNOWN"].includes(data.expected_effect)
+      ? data.expected_effect
+      : "UNKNOWN";
+
+    const unpacked = {
+      tool: toolA.name,
+      selector: ecA.discriminator,
+      targetKey,
+      expectedTarget,
+      intent,
+      prompt: data.prompt || "",
+      arguments: firstArgs,
+      current: toMap(ecA.mapping),
+      proposed: toMap(ecB.mapping),
+    };
+
+    const ALLOWED_SOURCES = ["live", "authored_fixture", "deterministic", "unknown"];
+    const rawSource = typeof data.capture_source === "string" ? data.capture_source.trim() : "";
+    const captureSource = ALLOWED_SOURCES.includes(rawSource) ? rawSource : "unknown";
+    const sourceKind = captureSource === "live"
+      ? "live"
+      : (captureSource === "deterministic"
+        ? "deterministic"
+        : (captureSource === "authored_fixture" ? "example" : "unverified"));
+
+    const ev = isDict(data.evaluation) ? data.evaluation : null;
+    const mixedDecision = ev && typeof ev.decision === "string" && ev.decision.trim()
+      ? ev.decision.trim()
+      : "UNVERIFIED";
+    const proof = ev && isDict(ev.proof) ? ev.proof : null;
+    const schemaValidOnB = ev && typeof ev.schema_valid_on_b === "boolean" ? ev.schema_valid_on_b : null;
+
+    const explore = {
+      run_id: data.run_id || "unknown-run",
+      source: captureSource,
+      model: data.model || null,
+      latency_ms: data.latency_ms || 0,
+      usage: data.usage || {},
+      mixed_decision: mixedDecision,
+      proof,
+      raw: ev && isDict(ev.raw) ? copy(ev.raw) : {},
+      pinned: ev && isDict(ev.pinned) ? copy(ev.pinned) : {},
+      captures: { A: capA || null, B: null },
+    };
+
+    const beforeSub = data.cart_before && data.cart_before.subtotal_formatted ? data.cart_before.subtotal_formatted : "₹0";
+    const afterSub = data.cart_after && data.cart_after.subtotal_formatted ? data.cart_after.subtotal_formatted : "₹0";
+    const proofStatus = proof && proof.status ? proof.status : (ev ? "NONE" : "UNAVAILABLE");
+    const tcMode = data.tool_choice_mode || (capA && capA.tool_choice_mode) || "validated";
+    const routeLabel = `${data.caller_version || "A"} → ${data.handler_version || "B"}`;
+    const proofLines = [
+      {
+        tone: schemaValidOnB === true ? "pass" : (schemaValidOnB === false ? "fail" : "warn"),
+        text: `Draft 2020-12 Schema (${data.handler_version || "B"}): ${schemaValidOnB === true ? "PASS" : (schemaValidOnB === false ? "FAIL" : "UNVERIFIED")}`,
+      },
+      {
+        tone: "pass",
+        text: `tool_choice: ${tcMode}: syntax OK (semantic polarity unverified by JSON Schema)`,
+      },
+      {
+        tone: mixedDecision === "PASS_TESTED" ? "pass" : (mixedDecision === "HOLD" ? "fail" : "warn"),
+        text: `x_effect_contract (${routeLabel}): ${proofStatus} → ${mixedDecision} (cart ${beforeSub} → ${afterSub})`,
+      },
+    ];
+
+    const handoffContext = {
+      sourceApp: data.source_app || "external-app",
+      runId: data.run_id || "unknown-run",
+      callerVersion: data.caller_version || "A",
+      handlerVersion: data.handler_version || "B",
+      cartBefore: beforeSub,
+      cartAfter: afterSub,
+      singleCaptureNote: "Single capture (A only · B not re-captured)",
+      proofLines,
+    };
+
+    const srcPrefix = captureSource === "live"
+      ? "Loaded live"
+      : (captureSource === "deterministic"
+        ? "Loaded deterministic"
+        : (captureSource === "authored_fixture" ? "Loaded authored fixture" : "Loaded unverified"));
+    const statusMessage = data.unexpected_mutation
+      ? `${srcPrefix} ${handoffContext.sourceApp} trace ${handoffContext.runId} (${routeLabel}): unexpected cart jump ${beforeSub} → ${afterSub} · Decision: ${mixedDecision}!`
+      : `${srcPrefix} ${handoffContext.sourceApp} trace ${handoffContext.runId} (${routeLabel}): cart ${afterSub} · Decision: ${mixedDecision}.`;
+
+    return {
+      unpacked,
+      explore,
+      sourceKind,
+      label: `Shop handoff (${data.handler_version || "B"})`,
+      handoffContext,
+      proofLines,
+      isBad: !!data.unexpected_mutation || mixedDecision === "HOLD",
+      statusMessage,
+    };
+  }
+
   async function loadHandoffTrace(traceId) {
     setStatus(`Loading captured shopping trace (${traceId.slice(0, 8)}…)`);
     try {
@@ -2079,71 +2424,36 @@
       const { ok, data, errorText } = await readJsonOrError(resp);
       if (!ok || !data) throw new Error(formatErrorDetail(data, errorText || `HTTP ${resp.status}`));
 
-      const ma = data.manifest_a;
-      const mb = data.manifest_b;
-      const capA = data.capture_a;
-      const toolA = ma && ma.tools && ma.tools[0];
-      const toolB = mb && mb.tools && mb.tools[0];
-      if (!toolA || !toolB || !toolA.x_effect_contract || !toolB.x_effect_contract) {
-        throw new Error("Trace manifests are missing declared x_effect_contract mappings.");
-      }
-
-      const ecA = toolA.x_effect_contract;
-      const ecB = toolB.x_effect_contract;
-      const toMap = (m) => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, [v.effect, v.operation]]));
-      const calls = capA && Array.isArray(capA.tool_calls) ? capA.tool_calls : [];
-      const firstArgs = calls[0] && isDict(calls[0].arguments) ? copy(calls[0].arguments) : {};
-
-      const unpacked = {
-        tool: toolA.name,
-        selector: ecA.discriminator,
-        targetKey: data.target_arg || "sku_id",
-        expectedTarget: data.target_value || firstArgs[data.target_arg || "sku_id"] || "",
-        intent: data.expected_effect || "READ",
-        prompt: data.prompt || "",
-        arguments: firstArgs,
-        current: toMap(ecA.mapping),
-        proposed: toMap(ecB.mapping),
-      };
-
-      const syntheticExplore = {
-        run_id: data.run_id,
-        source: data.capture_source || "live",
-        model: data.model,
-        latency_ms: data.latency_ms || 0,
-        usage: data.usage || {},
-        mixed_decision: data.unexpected_mutation ? "HOLD" : "PASS_TESTED",
-        proof: null,
-        captures: { A: capA, B: capA },
-      };
-
-      loadPlaygroundCase(unpacked, "live", `Shop handoff (${data.handler_version})`, false);
-      state.pgCapture = syntheticExplore;
-      state.pgOriginCase = copy(unpacked);
-      state.pgCaptureSide = "A";
+      const built = buildHandoffState(data);
+      state.traceId = traceId;
+      state.exampleKey = "custom";
       $("example-opt-custom").hidden = false;
       $("example-select").value = "custom";
-      state.exampleKey = "custom";
-      $("manifest-a-input").value = pretty(ma);
-      $("manifest-b-input").value = pretty(mb);
-      applyCapturedSide("A");
-      switchTab("playground");
+      $("manifest-a-input").value = pretty(data.manifest_a);
+      $("manifest-b-input").value = pretty(data.manifest_b);
+      renderQuickPrompts([]);
 
-      const beforeSub = data.cart_before && data.cart_before.subtotal_formatted ? data.cart_before.subtotal_formatted : "₹0";
-      const afterSub = data.cart_after && data.cart_after.subtotal_formatted ? data.cart_after.subtotal_formatted : "₹0";
-      setStatus(
-        data.unexpected_mutation
-          ? `Loaded live ${data.source_app} trace ${data.run_id} (${data.caller_version} → ${data.handler_version}): unexpected cart jump ${beforeSub} → ${afterSub}!`
-          : `Loaded live ${data.source_app} trace ${data.run_id} (${data.caller_version} → ${data.handler_version}): cart stayed ${afterSub}.`,
-        !!data.unexpected_mutation,
+      loadPlaygroundCase(
+        built.unpacked,
+        built.sourceKind,
+        built.label,
+        false,
+        {
+          capture: built.explore,
+          originCase: copy(built.unpacked),
+          side: "A",
+          handoff: built.handoffContext,
+        },
       );
+      switchTab("playground");
+      setStatus(built.statusMessage, built.isBad);
     } catch (err) {
       setStatus(`Trace handoff failed: ${err.message}`, true);
     }
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { inspectReplay, resolveCapturedSide, validateCase, unpackImportedCase, verdictPriority };
+    module.exports = { inspectReplay, resolveCapturedSide, validateCase, unpackImportedCase, verdictPriority, buildHandoffState };
   }
   if (typeof document !== "undefined") {
     init();

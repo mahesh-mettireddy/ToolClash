@@ -10,4 +10,6 @@ __pycache__/
 pr_gate.md
 ac_control.md
 ab_control.md
-docs/ARCHITECTURE_DECISIONS.md
+tests/
+docs/
+skills/

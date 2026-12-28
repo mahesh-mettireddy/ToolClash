@@ -14,7 +14,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY schemas.py evaluator.py drift_auditor.py gemini_client.py trace_store.py main.py bundle.py ./
+COPY data/ ./data/
+COPY examples/ ./examples/
+COPY web/ ./web/
 RUN python bundle.py
 
 RUN addgroup --system --gid 65532 toolclash && \

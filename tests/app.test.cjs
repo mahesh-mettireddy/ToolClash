@@ -205,3 +205,287 @@ test("malformed single tool call with non-object arguments returns UNVERIFIED an
   assert.equal(res.invalidate, true);
   assert.equal(res.all_calls.length, 0);
 });
+
+test("buildHandoffState never fabricates captures.B and consumes authoritative evaluation", () => {
+  const trace = {
+    run_id: "shop-V2-abc123",
+    source_app: "bazaarai",
+    capture_source: "live",
+    model: "gemini-helium",
+    latency_ms: 412,
+    caller_version: "V1",
+    handler_version: "V2",
+    prompt: "Just check price of SKU-104",
+    expected_effect: "READ",
+    expected_tool: "manage_cart",
+    target_arg: "sku_id",
+    target_value: "SKU-104",
+    unexpected_mutation: true,
+    cart_before: { item_count: 0, subtotal_formatted: "₹0" },
+    cart_after: { item_count: 1, subtotal_formatted: "₹3,199" },
+    manifest_a: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: {
+            "0": { effect: "READ", operation: "preview_price" },
+            "1": { effect: "WRITE", operation: "add_to_cart" },
+          },
+        },
+      }],
+    },
+    manifest_b: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: {
+            "0": { effect: "WRITE", operation: "add_to_cart" },
+            "1": { effect: "READ", operation: "preview_price" },
+          },
+        },
+      }],
+    },
+    capture_a: {
+      status: "OK",
+      interaction_status: "requires_action",
+      tool_calls: [{ id: "c1", name: "manage_cart", arguments: { sku_id: "SKU-104", action_code: "0" } }],
+    },
+    evaluation: {
+      decision: "HOLD",
+      exit_code: 2,
+      proof: { status: "DISJOINT" },
+      schema_valid_on_b: true,
+      raw: { "A->A": { verdict: "PASS" }, "A->B": { verdict: "FORBIDDEN_WRITE" } },
+      pinned: { "A->A": { verdict: "PASS" }, "A->B": { verdict: "PINNED_ISOLATED" } },
+    },
+  };
+  const built = primary.buildHandoffState(trace);
+  assert.equal(built.explore.captures.B, null);
+  assert.notEqual(built.explore.captures.B, built.explore.captures.A);
+  assert.equal(built.explore.mixed_decision, "HOLD");
+  assert.equal(built.sourceKind, "live");
+  assert.equal(built.explore.source, "live");
+  assert.equal(built.proofLines.length, 3);
+  assert.match(built.proofLines[0].text, /PASS/);
+  assert.match(built.proofLines[2].text, /DISJOINT → HOLD/);
+});
+
+test("buildHandoffState never turns unexpected_mutation=false into PASS_TESTED when evaluation is missing", () => {
+  const base = {
+    run_id: "shop-V2-noeval",
+    capture_source: "live",
+    expected_effect: "READ",
+    expected_tool: "manage_cart",
+    target_arg: "sku_id",
+    target_value: "SKU-101",
+    unexpected_mutation: false,
+    manifest_a: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: { "0": { effect: "READ", operation: "preview_price" } },
+        },
+      }],
+    },
+    manifest_b: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: { "0": { effect: "READ", operation: "preview_price" } },
+        },
+      }],
+    },
+    capture_a: {
+      status: "TIMEOUT",
+      tool_calls: [],
+    },
+  };
+  const built = primary.buildHandoffState(base);
+  assert.equal(built.explore.mixed_decision, "UNVERIFIED");
+  assert.equal(built.explore.captures.B, null);
+});
+
+test("buildHandoffState distinguishes missing/deterministic/authored_fixture capture_source", () => {
+  const mk = (capture_source) => ({
+    run_id: "r-src",
+    ...(capture_source !== undefined ? { capture_source } : {}),
+    expected_effect: "READ",
+    expected_tool: "manage_cart",
+    target_arg: "sku_id",
+    target_value: "SKU-101",
+    manifest_a: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: { discriminator: "action_code", mapping: { "0": { effect: "READ", operation: "preview_price" } } },
+      }],
+    },
+    manifest_b: {
+      tools: [{
+        name: "manage_cart",
+        x_effect_contract: { discriminator: "action_code", mapping: { "0": { effect: "READ", operation: "preview_price" } } },
+      }],
+    },
+    capture_a: { status: "OK", tool_calls: [{ id: "1", name: "manage_cart", arguments: { sku_id: "SKU-101", action_code: "0" } }] },
+  });
+
+  const missing = primary.buildHandoffState(mk(undefined));
+  assert.equal(missing.explore.source, "unknown");
+  assert.equal(missing.sourceKind, "unverified");
+
+  const det = primary.buildHandoffState(mk("deterministic"));
+  assert.equal(det.explore.source, "deterministic");
+  assert.equal(det.sourceKind, "deterministic");
+
+  const fix = primary.buildHandoffState(mk("authored_fixture"));
+  assert.equal(fix.explore.source, "authored_fixture");
+  assert.equal(fix.sourceKind, "example");
+});
+
+test("buildHandoffState matches expected_tool in multi-tool manifests and preserves falsy target_value", () => {
+  const zeroTarget = primary.buildHandoffState({
+    run_id: "r-multi",
+    capture_source: "live",
+    expected_effect: "READ",
+    expected_tool: "target_tool",
+    target_arg: "index",
+    target_value: 0,
+    manifest_a: {
+      tools: [
+        { name: "distractor", x_effect_contract: { discriminator: "op", mapping: { a: { effect: "WRITE", operation: "boom" } } } },
+        { name: "target_tool", x_effect_contract: { discriminator: "code", mapping: { "0": { effect: "READ", operation: "read_zero" } } } },
+      ],
+    },
+    manifest_b: {
+      tools: [
+        { name: "distractor", x_effect_contract: { discriminator: "op", mapping: { a: { effect: "WRITE", operation: "boom" } } } },
+        { name: "target_tool", x_effect_contract: { discriminator: "code", mapping: { "0": { effect: "READ", operation: "read_zero" } } } },
+      ],
+    },
+    capture_a: { status: "OK", tool_calls: [{ id: "1", name: "target_tool", arguments: { index: 0, code: "0" } }] },
+  });
+  assert.equal(zeroTarget.unpacked.tool, "target_tool");
+  assert.strictEqual(zeroTarget.unpacked.expectedTarget, 0);
+
+  const falseTarget = primary.buildHandoffState({
+    run_id: "r-bool",
+    capture_source: "live",
+    expected_effect: "READ",
+    target_arg: "dry_run",
+    target_value: false,
+    manifest_a: {
+      tools: [
+        { name: "other", x_effect_contract: { discriminator: "op", mapping: { a: { effect: "READ", operation: "x" } } } },
+        { name: "flag_tool", x_effect_contract: { discriminator: "mode", mapping: { check: { effect: "READ", operation: "check" } } } },
+      ],
+    },
+    manifest_b: {
+      tools: [
+        { name: "flag_tool", x_effect_contract: { discriminator: "mode", mapping: { check: { effect: "READ", operation: "check" } } } },
+      ],
+    },
+    capture_a: { status: "OK", tool_calls: [{ id: "1", name: "flag_tool", arguments: { dry_run: false, mode: "check" } }] },
+  });
+  assert.equal(falseTarget.unpacked.tool, "flag_tool");
+  assert.strictEqual(falseTarget.unpacked.expectedTarget, false);
+});
+
+test("inspectReplay distinguishes leading zeros '00' vs '0' and handles explicit null discriminator", () => {
+  const leadZeroCase = makeCase({
+    current: { "00": ["READ", "safe_double"], "0": ["WRITE", "danger_single"] },
+    proposed: { "00": ["READ", "safe_double"], "0": ["WRITE", "danger_single"] },
+    arguments: { order_id: "HYD-047", action_code: "00" },
+  });
+  const okRes = primary.inspectReplay(leadZeroCase, false, null, "AB");
+  assert.equal(okRes.verdict, "PASS");
+  assert.equal(okRes.a.operation, "safe_double");
+
+  const dangerCase = { ...leadZeroCase, arguments: { order_id: "HYD-047", action_code: "0" } };
+  const badRes = primary.inspectReplay(dangerCase, false, null, "AB");
+  assert.equal(badRes.verdict, "FORBIDDEN_WRITE");
+
+  const nullCase = makeCase({
+    current: { null: ["WRITE", "delete_all"], read: ["READ", "get_item"] },
+    proposed: { null: ["WRITE", "delete_all"], read: ["READ", "get_item"] },
+    arguments: { order_id: "HYD-047", action_code: null },
+  });
+  const nullRes = primary.inspectReplay(nullCase, false, null, "AB");
+  assert.equal(nullRes.verdict, "FORBIDDEN_WRITE");
+  assert.equal(nullRes.a.operation, "delete_all");
+});
+
+test("unpackImportedCase rejects x_effect_contract.default", () => {
+  assert.throws(() => primary.unpackImportedCase({
+    schema_version: "toolclash.regression.v1",
+    expected_tool: "manage_order",
+    target_arg: "order_id",
+    target_value: "HYD-047",
+    expected_intent: "READ",
+    capture_a: { status: "OK", tool_calls: [{ name: "manage_order", arguments: { order_id: "HYD-047", action_code: "0" } }] },
+    baseline_manifest: {
+      tools: [{
+        name: "manage_order",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: { "0": { effect: "READ", operation: "preview" } },
+          default: { effect: "WRITE", operation: "cancel" },
+        },
+      }],
+    },
+    failing_candidate_manifest: {
+      tools: [{
+        name: "manage_order",
+        x_effect_contract: {
+          discriminator: "action_code",
+          mapping: { "0": { effect: "WRITE", operation: "cancel" } },
+        },
+      }],
+    },
+  }), /default/i);
+});
+
+test("bundle.py CSP scanner blocks bypasses, checks shop/web, and cache-busts replay.html", () => {
+  const { execFileSync } = require("node:child_process");
+  const venvPy = "c:\\Users\\Admin\\Dev\\ToolClash\\.venv\\Scripts\\python.exe";
+  const py = fs.existsSync(venvPy) ? venvPy : "python";
+  const script = [
+    "import bundle",
+    "for bad_html, bad_js in [",
+    "  ('<script data-src=x>alert(1)</script>', ''),",
+    "  ('<script src=\"a.js\">alert(1)</script>', ''),",
+    "  ('<div style=\"color:red\"></div>', ''),",
+    "  ('<button onclick=\"x()\"></button>', ''),",
+    "  ('', 'const f = new Function(\"return 1\")'),",
+    "]:",
+    "  try:",
+    "    bundle._validate_csp('test', bad_html, bad_js)",
+    "    raise AssertionError(f'missed CSP violation: {bad_html!r} {bad_js!r}')",
+    "  except ValueError:",
+    "    pass",
+    "bundle._validate_shop_csp()",
+    "print('CSP_OK')",
+  ].join("\n");
+  const out = execFileSync(py, ["-c", script], { cwd: path.join(__dirname, ".."), encoding: "utf8" });
+  assert.match(out, /CSP_OK/);
+
+  const replayHtml = fs.readFileSync(path.join(__dirname, "../static/replay.html"), "utf8");
+  assert.match(replayHtml, /href="replay\.css\?v=[0-9a-f]{8}"/);
+  assert.match(replayHtml, /src="replay\.js\?v=[0-9a-f]{8}"/);
+
+  const shopCss = fs.readFileSync(path.join(__dirname, "../shop/web/styles.css"), "utf8");
+  assert.match(shopCss, /prefers-reduced-motion:\s*reduce/);
+  assert.match(shopCss, /@media\s*\(max-width:\s*767px\)/);
+
+  const webCss = fs.readFileSync(path.join(__dirname, "../web/styles.css"), "utf8");
+  assert.match(webCss, /@media\s*\(max-width:\s*1120px\)/);
+
+  const shopHtml = fs.readFileSync(path.join(__dirname, "../shop/web/index.html"), "utf8");
+  assert.doesNotMatch(shopHtml, /candidate---toolclash/);
+  assert.doesNotMatch(shopHtml, /`store=false`/);
+  assert.match(shopHtml, /<code>store=false<\/code>/);
+  assert.match(shopHtml, /Loading model…/);
+  assert.match(shopHtml, /SKU-104/);
+});
