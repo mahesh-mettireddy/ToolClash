@@ -2,7 +2,17 @@
 
 > **ToolClash catches breaking AI tool updates where a request still passes JSON Schema validation—like a fee quote silently flipping into a cancellation or SMS send—by proving contract mismatches and replaying Gemini function calls without ever executing a real tool.**
 
+- **Live Cloud Run URL:** `[TBD — Live Cloud Run URL]`
+- **Demo Video URL:** `[TBD — Demo Video URL]`
+- **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
+
 **ToolClash** detects silent semantic drift, parameter polarity flips, schema breaks, and cross-version hazards across **MCP**, **OpenAI**, and **Gemini** function-calling manifests — **before** a rollout reaches production, and **without ever executing a real tool or external action**.
+
+## How `x_effect_contract` Works in Production
+
+- **Authored once, versioned with your tools:** Like OpenAPI or Pact consumer-driven contracts, teams declare a small `x_effect_contract` mapping (`discriminator`, `READ`/`WRITE` effects, `operation`) once alongside each tool manifest and update it in PRs.
+- **Never leaked to the model:** `schemas.to_gemini_function_tools()` strips `x_effect_contract` before every Gemini Interactions API call so routing behavior stays blind and realistic.
+- **Optional for onboarding:** Custom Manifest Audit works **without** `x_effect_contract` — running deterministic schema diff plus live Gemini 4 semantic-drift detection and dual-catalog probe replay (withholding formal effect certification until a contract is supplied).
 
 ## Why ToolClash Exists (Beyond Pasting JSON Into Chat)
 
@@ -110,31 +120,50 @@ See [`.github/workflows/toolclash-gate.yml`](.github/workflows/toolclash-gate.ym
 
 ---
 
-## Container & Cloud Run Deployment (Ready, Tagged Rollout + Rollback)
+## Container & Cloud Run Deployment (Hardened for `asia-south1`)
 
 The repo ships a non-root `Dockerfile` and `.dockerignore` (excluding `.env`, `.venv`, and local scratch files). When deploying to your own authorized GCP project:
 
 ```bash
-# Deploy a no-traffic tagged revision first (replace placeholders)
+# Deploy hardened service in asia-south1 (demo-safe shared-Wi-Fi NAT limits + Secret Manager)
 gcloud run deploy toolclash \
   --project <YOUR_GCP_PROJECT> \
-  --region <REGION> \
+  --region asia-south1 \
+  --source . \
+  --allow-unauthenticated \
+  --min-instances=1 \
+  --max-instances=2 \
+  --concurrency=20 \
+  --timeout=180 \
+  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250" \
+  --set-secrets GEMINI_API_KEY=<YOUR_SECRET_NAME>:latest
+
+# Optional zero-traffic tagged canary rollout before promoting
+gcloud run deploy toolclash \
+  --project <YOUR_GCP_PROJECT> \
+  --region asia-south1 \
   --source . \
   --no-traffic \
   --tag candidate \
-  --set-env-vars GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=500 \
+  --min-instances=1 \
+  --max-instances=2 \
+  --concurrency=20 \
+  --timeout=180 \
+  --set-env-vars "GEMINI_MODEL=gemini-helium,DAILY_CALL_CAP=250" \
   --set-secrets GEMINI_API_KEY=<YOUR_SECRET_NAME>:latest
 
 # Smoke test the candidate revision URL (replace <CANDIDATE_HOST> with the tagged revision hostname)
 curl -fsS https://<CANDIDATE_HOST>/healthz
 
 # Promote only after passing checks
-gcloud run services update-traffic toolclash --to-tags candidate=100 --project <YOUR_GCP_PROJECT> --region <REGION>
+gcloud run services update-traffic toolclash --to-tags candidate=100 --project <YOUR_GCP_PROJECT> --region asia-south1
 
 # Instant rollback to previous revision
-gcloud run services update-traffic toolclash --to-revisions <PREVIOUS_REVISION>=100 --project <YOUR_GCP_PROJECT> --region <REGION>
+gcloud run services update-traffic toolclash --to-revisions <PREVIOUS_REVISION>=100 --project <YOUR_GCP_PROJECT> --region asia-south1
 ```
-Pass `--allow-unauthenticated` only if public demo access is intended (otherwise keep `--no-allow-unauthenticated` and call with an IAM identity token).
+
+Configurable per-IP rate limits (defaults tuned for shared office Wi-Fi NAT behind Cloud Run):
+`RATE_LIMIT_COMPARE=30`, `RATE_LIMIT_SUITE=10`, `RATE_LIMIT_AUDIT=10`, `RATE_LIMIT_GATE=20` (requests/min/IP). `DAILY_CALL_CAP=250` per instance (`500` total across `--max-instances=2`) acts as the real quota guardrail and is bypassed when callers supply `X-Gemini-Api-Key`.
 
 ---
 

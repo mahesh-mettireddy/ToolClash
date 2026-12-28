@@ -71,7 +71,11 @@ EXAMPLES_DIR = ROOT_DIR / "examples"
 STATIC_DIR = ROOT_DIR / "static"
 
 REVISION = os.getenv("TOOLCLASH_REVISION") or os.getenv("K_REVISION") or "local-dev"
-DAILY_CALL_CAP = int(os.getenv("DAILY_CALL_CAP", "500"))
+DAILY_CALL_CAP = int(os.getenv("DAILY_CALL_CAP", "250"))
+DEFAULT_RATE_LIMIT_COMPARE = 30
+DEFAULT_RATE_LIMIT_SUITE = 10
+DEFAULT_RATE_LIMIT_AUDIT = 10
+DEFAULT_RATE_LIMIT_GATE = 20
 MAX_HTTP_BODY_BYTES = 262_144
 
 
@@ -428,7 +432,13 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
 
     app.state.gemini_client = gemini_client or GeminiClient()
     app.state.rate_limiter = SlidingWindowRateLimiter()
-    app.state.daily_budget = DailyCallBudget(cap=DAILY_CALL_CAP)
+    app.state.daily_budget = DailyCallBudget(cap=int(os.getenv("DAILY_CALL_CAP", str(DAILY_CALL_CAP))))
+    app.state.rate_limits = {
+        "compare": int(os.getenv("RATE_LIMIT_COMPARE", str(DEFAULT_RATE_LIMIT_COMPARE))),
+        "suite": int(os.getenv("RATE_LIMIT_SUITE", str(DEFAULT_RATE_LIMIT_SUITE))),
+        "audit": int(os.getenv("RATE_LIMIT_AUDIT", str(DEFAULT_RATE_LIMIT_AUDIT))),
+        "gate": int(os.getenv("RATE_LIMIT_GATE", str(DEFAULT_RATE_LIMIT_GATE))),
+    }
 
     STRICT_CSP = (
         "default-src 'self'; "
@@ -649,7 +659,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> CompareResponse:
-        _enforce_rate_limit(request, "/api/compare", 15)
+        _enforce_rate_limit(request, "/api/compare", app.state.rate_limits["compare"])
         byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=2)
         return await _run_live_compare(payload.case_id, payload.pair, payload.tool_choice_mode, byok)
 
@@ -659,7 +669,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> CompareResponse:
-        _enforce_rate_limit(request, "/api/compare", 15)
+        _enforce_rate_limit(request, "/api/compare", app.state.rate_limits["compare"])
         gc: GeminiClient = app.state.gemini_client
         use_custom = payload.manifest_a is not None and payload.manifest_b is not None
         if use_custom:
@@ -758,7 +768,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> RetestRemediationResponse:
-        _enforce_rate_limit(request, "/api/retest-remediation", 6)
+        _enforce_rate_limit(request, "/api/retest-remediation", app.state.rate_limits["audit"])
         clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
         try:
             specs_a = normalize_manifest(payload.manifest_a, max_bytes=LIVE_MAX_BYTES, max_tools=LIVE_MAX_TOOLS)
@@ -862,7 +872,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> SuiteResponse:
-        _enforce_rate_limit(request, "/api/suite", 3)
+        _enforce_rate_limit(request, "/api/suite", app.state.rate_limits["suite"])
         selected_ids = list(dict.fromkeys(payload.case_ids)) if payload.case_ids else [r["id"] for r in REQUESTS]
         byok = _check_live_auth_and_budget(x_gemini_api_key, estimated_calls=len(selected_ids) * 2)
         results = await asyncio.gather(
@@ -884,7 +894,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> Any:
-        _enforce_rate_limit(request, "/api/audit-custom", 3)
+        _enforce_rate_limit(request, "/api/audit-custom", app.state.rate_limits["audit"])
         clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
         try:
             # Validate manifests BEFORE reserving daily Gemini budget!
@@ -928,7 +938,7 @@ def create_app(*, gemini_client: GeminiClient | None = None) -> FastAPI:
         request: Request,
         x_gemini_api_key: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        _enforce_rate_limit(request, "/api/gate", 10)
+        _enforce_rate_limit(request, "/api/gate", app.state.rate_limits["gate"])
         if payload.manifest_a is not None and payload.manifest_b is not None:
             clean_byok = x_gemini_api_key.strip() if x_gemini_api_key and x_gemini_api_key.strip() else None
             try:

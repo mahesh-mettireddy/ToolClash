@@ -64,6 +64,22 @@
       <span id="banner-elapsed" class="mono meta-muted" aria-hidden="true"></span>
     </div>
 
+    <!-- Compact Monochrome 4-Step Judge Demo Path Strip (zero emojis/gradients) -->
+    <nav class="demo-path-bar" aria-label="60-second judge demo path">
+      <div class="demo-path-inner">
+        <span class="demo-path-label">Demo Path</span>
+        <div class="demo-path-steps">
+          <button type="button" class="demo-step-btn" id="demo-step-1" data-demo="1" aria-pressed="false">1. P01 Validated Inversion</button>
+          <span class="demo-arrow" aria-hidden="true">→</span>
+          <button type="button" class="demo-step-btn" id="demo-step-2" data-demo="2" aria-pressed="false">2. Pin Versions</button>
+          <span class="demo-arrow" aria-hidden="true">→</span>
+          <button type="button" class="demo-step-btn" id="demo-step-3" data-demo="3" aria-pressed="false">3. P05 Telugu</button>
+          <span class="demo-arrow" aria-hidden="true">→</span>
+          <button type="button" class="demo-step-btn" id="demo-step-4" data-demo="4" aria-pressed="false">4. A-&gt;C Safe &amp; Custom Audit</button>
+        </div>
+      </div>
+    </nav>
+
     <main class="workspace-main">
     <!-- ================================================================
          VIEW 1: COMPARE (Single-Proposal Split + Pinning Motion + BYO Prompt)
@@ -380,6 +396,7 @@
             <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Never executes tools</div>
             <h2 class="section-title">Custom Manifest Audit &amp; Verified Remediation</h2>
             <p class="section-sub">Upload or edit any two manifests to run deterministic compatibility checks, Gemini semantic drift analysis, and before-and-after remediation retesting.</p>
+            <p class="provenance-note">No <code>x_effect_contract</code> required: runs deterministic schema diff + live Gemini 4 semantic-drift &amp; probe replay.</p>
           </div>
           <div class="suite-actions">
             <button type="button" class="btn btn-outline btn-sm" id="load-example-btn">Load orders example</button>

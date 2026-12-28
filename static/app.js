@@ -1104,9 +1104,59 @@
     }
   }
 
+  function syncDemoPathUI() {
+    let activeStep = 0;
+    if (state.tab === "compare" && state.domain === "ecommerce" && !state.promptDirty) {
+      if (state.pair === "AB" && state.caseId === "P01" && state.toolChoice === "validated" && !state.pin) activeStep = 1;
+      else if (state.pair === "AB" && state.caseId === "P01" && state.toolChoice === "validated" && state.pin) activeStep = 2;
+      else if (state.pair === "AB" && state.caseId === "P05" && !state.pin) activeStep = 3;
+      else if (state.pair === "AC" && state.caseId === "P01") activeStep = 4;
+    }
+    document.querySelectorAll(".demo-step-btn").forEach((btn) => {
+      const act = Number(btn.dataset.demo) === activeStep;
+      btn.classList.toggle("active", act);
+      btn.setAttribute("aria-pressed", act ? "true" : "false");
+    });
+  }
+
+  function runDemoStep(step) {
+    state.tab = "compare";
+    state.domain = "ecommerce";
+    state.source = "fixture";
+    state.callerSide = "src";
+    if (step === 1) {
+      state.pair = "AB";
+      state.toolChoice = "validated";
+      state.pin = false;
+      loadPromptFromBuiltinCase("P01");
+      setStatus("Demo 1/4: P01 under tool_choice=validated — schema passes, yet A→B flips quote into FORBIDDEN_WRITE.");
+    } else if (step === 2) {
+      state.pair = "AB";
+      state.toolChoice = "validated";
+      state.pin = true;
+      loadPromptFromBuiltinCase("P01");
+      setStatus("Demo 2/4: Version pinning isolates cross-catalog routes in 180ms with 0 network calls.");
+    } else if (step === 3) {
+      state.pair = "AB";
+      state.toolChoice = "any";
+      state.pin = false;
+      loadPromptFromBuiltinCase("P05");
+      setStatus("Demo 3/4: P05 Telugu quote request still triggers FORBIDDEN_WRITE across mixed versions.");
+    } else if (step === 4) {
+      state.pair = "AC";
+      state.toolChoice = "any";
+      state.pin = false;
+      loadPromptFromBuiltinCase("P01");
+      setStatus("Demo 4/4: Compatible control A→C passes (SHARED, 0 FORBIDDEN_WRITE). Open Custom tools to audit any manifest with no x_effect_contract required.");
+    }
+    syncUrlParams();
+    renderAll();
+  }
+
   function renderAll() {
     syncTabs();
     syncPinUI();
+    syncDemoPathUI();
     renderCompare();
     renderSuite();
     renderCustomWorkflow();
@@ -1534,6 +1584,11 @@
           tabBtns[next].click();
         }
       });
+    });
+
+    // Demo Path quick-jump strip
+    document.querySelectorAll(".demo-step-btn").forEach((btn) => {
+      btn.addEventListener("click", () => runDemoStep(Number(btn.dataset.demo)));
     });
 
     // Settings drawer

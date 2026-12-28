@@ -425,13 +425,24 @@ class TestFastAPIEndpoints(unittest.TestCase):
         app = create_app(gemini_client=self._mock_gemini_client())
         client = TestClient(app)
 
-        # /api/suite allows 3/min per IP
-        for _ in range(3):
+        # /api/suite defaults to 10/min per IP (shared office Wi-Fi NAT safe)
+        suite_limit = app.state.rate_limits["suite"]
+        self.assertEqual(suite_limit, 10)
+        for _ in range(suite_limit):
             r = client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]})
             self.assertEqual(r.status_code, 200)
-        r4 = client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]})
-        self.assertEqual(r4.status_code, 429)
-        self.assertIn("Retry-After", r4.headers)
+        r_over = client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]})
+        self.assertEqual(r_over.status_code, 429)
+        self.assertIn("Retry-After", r_over.headers)
+
+        # Env var override verification (RATE_LIMIT_SUITE=2)
+        with patch.dict(os.environ, {"RATE_LIMIT_SUITE": "2"}):
+            env_app = create_app(gemini_client=self._mock_gemini_client())
+            env_client = TestClient(env_app)
+            self.assertEqual(env_app.state.rate_limits["suite"], 2)
+            self.assertEqual(env_client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]}).status_code, 200)
+            self.assertEqual(env_client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]}).status_code, 200)
+            self.assertEqual(env_client.post("/api/suite", json={"pair": "AC", "case_ids": ["P11"]}).status_code, 429)
 
         # Daily cap enforcement + BYOK bypass
         app.state.rate_limiter.reset()
