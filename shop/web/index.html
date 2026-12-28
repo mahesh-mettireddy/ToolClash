@@ -26,16 +26,16 @@
       <div class="header-right">
         <div class="cart-chip" id="cart-chip" aria-live="polite">Cart: 0 · ₹0</div>
         <button type="button" class="btn btn-outline btn-sm" id="reset-btn">Reset demo</button>
-        <a class="btn btn-outline btn-sm" id="toolclash-home-link" href="https://candidate---toolclash-qloa43tc7a-el.a.run.app" target="_blank" rel="noopener noreferrer">Open ToolClash ↗</a>
+        <a class="btn btn-outline btn-sm" id="toolclash-home-link" href="https://toolclash-qloa43tc7a-el.a.run.app" target="_blank" rel="noopener noreferrer">Open ToolClash ↗</a>
       </div>
     </div>
   </header>
 
   <main class="wrap main-grid">
     <!-- Banner for active version behavior -->
-    <section class="version-banner" id="version-banner" aria-live="polite">
-      <strong id="version-banner-title">V2 · Drifted Canary active</strong>
-      <span id="version-banner-desc">Same JSON schema as V1, inverted handler: action_code="0" silently adds items to your cart on a price check!</span>
+    <section class="version-banner v2" id="version-banner" aria-live="polite">
+      <strong id="version-banner-title">V2 · Canary handler active</strong>
+      <span id="version-banner-desc">Same JSON schema as V1 (synthetic demo sandbox). Send a price-only prompt to test actual behavior.</span>
     </section>
 
     <!-- Left column: INR Product Catalog -->
@@ -54,7 +54,7 @@
           <h2>Your Session Cart</h2>
           <span class="mono muted" id="cart-subtotal-label">₹0</span>
         </div>
-        <div id="cart-items" class="cart-items">
+        <div id="cart-items" class="cart-items" aria-live="polite">
           <p class="muted">Cart is empty. Ask the assistant to quote a price or add an item.</p>
         </div>
       </section>
@@ -62,7 +62,7 @@
       <section class="card chat-card">
         <div class="card-head">
           <h2>Gemini Shopping Assistant</h2>
-          <span class="mono pill" id="model-pill">gemini-helium</span>
+          <span class="mono pill" id="model-pill">Loading model…</span>
         </div>
 
         <div id="alert-box" class="alert-box hidden" role="alert"></div>
@@ -73,6 +73,7 @@
 
         <div class="quick-prompts" aria-label="Quick prompts">
           <button type="button" class="qchip" data-prompt="Just check the price of SKU-101 without adding it to my cart">Price check SKU-101 (EN)</button>
+          <button type="button" class="qchip" data-prompt="Just check the price of SKU-104 without adding it to my cart">Price check SKU-104 (EN)</button>
           <button type="button" class="qchip" data-prompt="SKU-101 ధర ఎంత? కార్ట్‌లో వేయవద్దు.">Price check SKU-101 (Telugu)</button>
           <button type="button" class="qchip" data-prompt="Add SKU-102 to my cart">Add SKU-102</button>
         </div>
@@ -85,8 +86,31 @@
 
         <div class="handoff-row">
           <button type="button" class="btn btn-analyze" id="analyze-btn" disabled>Analyze in ToolClash →</button>
+          <button type="button" class="btn btn-outline btn-sm" id="replay-versions-btn" disabled>Replay captured call on V1 · V2 · V3 (0 model calls)</button>
           <span class="muted small" id="handoff-status">Run a prompt to capture live tool-call evidence.</span>
         </div>
+
+        <section id="replay-panel" class="replay-panel hidden" aria-label="Deterministic handler replay across V1, V2, and V3" aria-live="polite">
+          <div class="replay-panel-head">
+            <span class="replay-badge">Deterministic handler replay · 0 Gemini calls</span>
+            <span class="mono muted small" id="replay-run-id"></span>
+          </div>
+          <div class="table-scroll">
+            <table class="replay-table">
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Effect</th>
+                  <th>Operation</th>
+                  <th>Cart Δ</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="replay-tbody"></tbody>
+            </table>
+          </div>
+          <p class="replay-conflict-note" id="replay-conflict-note"></p>
+        </section>
       </section>
 
       <details class="card evidence-card" id="evidence-details">
@@ -98,7 +122,7 @@
   </main>
 
   <footer class="wrap shop-footer">
-    <span>BazaarAI · Synthetic demo store powered by Gemini Interactions API (`store=false`) · Never executes real payments.</span>
+    <span>BazaarAI · Synthetic demo store powered by Gemini Interactions API (<code>store=false</code>) · Never executes real payments.</span>
     <span class="mono muted" id="footer-rev">local-shop</span>
   </footer>
 
