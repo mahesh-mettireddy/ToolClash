@@ -13,5 +13,3 @@ ab_control.md
 tests/
 docs/
 skills/
-# NOTE: Excluded from main toolclash image; shop/Dockerfile built from repo root via cloudbuild.shop.yaml needs a shop/Dockerfile.dockerignore override.
-shop/

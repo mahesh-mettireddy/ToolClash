@@ -571,8 +571,13 @@ class TestReliabilityTrackB(unittest.TestCase):
             self.assertIn(needle, gi)
 
         di = (ROOT / ".dockerignore").read_text(encoding="utf-8")
-        for needle in ("tests/", "docs/", "skills/", "shop/"):
+        for needle in ("tests/", "docs/", "skills/"):
             self.assertIn(needle, di)
+        # shop/ must remain available to cloudbuild.shop.yaml (root context), while main Dockerfile uses explicit COPY
+        self.assertNotIn("\nshop/", "\n" + di)
+        df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertNotIn("COPY . .", df)
+        self.assertNotIn("shop/", df)
 
 
 if __name__ == "__main__":
