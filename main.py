@@ -253,6 +253,7 @@ class SlidingWindowRateLimiter:
             stale = [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]
             for k in stale:
                 self._hits.pop(k, None)
+            dq = self._hits[key]
         if len(dq) >= max_requests:
             retry_after = max(1, int(round(window_seconds - (now - dq[0]))))
             return False, retry_after

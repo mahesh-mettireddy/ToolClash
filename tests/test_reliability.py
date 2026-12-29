@@ -480,13 +480,32 @@ class TestReliabilityTrackB(unittest.TestCase):
                 self.assertEqual(client.post("/api/cart/update", json={"sku_id": "SKU-101", "delta": 1}).status_code, 200)
                 self.assertEqual(client.post("/api/cart/update", json={"sku_id": "SKU-101", "delta": 1}).status_code, 429)
 
-        # Stale-key pruning in shop _RateLimiter
-        rl = _RateLimiter()
-        for i in range(2100):
-            rl._hits[(f"10.0.0.{i}", "/api/chat")].append(0.0)
-        ok, _ = rl.check("127.0.0.1", "/api/chat", 10, 60)
-        self.assertTrue(ok)
-        self.assertLessEqual(len(rl._hits), 10)
+        # Stale-key pruning in shop _RateLimiter and main SlidingWindowRateLimiter
+        # (deterministic even on freshly booted Linux CI VMs where time.monotonic() < 60s)
+        for limiter_cls, patch_target in (
+            (_RateLimiter, "shop.app.time.monotonic"),
+            (main_mod.SlidingWindowRateLimiter, "main.time.monotonic"),
+        ):
+            rl = limiter_cls()
+            with mock.patch(patch_target, return_value=25.0):
+                for i in range(2100):
+                    ok_seed, _ = rl.check(f"10.0.0.{i}", "/api/chat", 10, 60)
+                    self.assertTrue(ok_seed)
+                self.assertEqual(len(rl._hits), 2100)
+            with mock.patch(patch_target, return_value=86.0):
+                ok, _ = rl.check("127.0.0.1", "/api/chat", 10, 60)
+            self.assertTrue(ok)
+            self.assertEqual(len(rl._hits), 1)
+            self.assertLessEqual(len(rl._hits), 10)
+
+            rl_rel = limiter_cls()
+            expired_ts = time.monotonic() - 120.0
+            for i in range(2100):
+                rl_rel._hits[(f"10.0.1.{i}", "/api/chat")].append(expired_ts)
+            ok_rel, _ = rl_rel.check("127.0.0.1", "/api/chat", 10, 60)
+            self.assertTrue(ok_rel)
+            self.assertEqual(len(rl_rel._hits), 1)
+            self.assertLessEqual(len(rl_rel._hits), 10)
 
         # main.py DAILY_CALL_CAP clamped >= 1 and unexpected exception refunds budget
         with mock.patch.dict(os.environ, {"DAILY_CALL_CAP": "0"}):
