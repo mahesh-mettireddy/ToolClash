@@ -1,7 +1,7 @@
 # ToolClash · Backend, Gemini 4 API, CI/CD Gate & Cloud Run Engineering Spec
 
 **Runtime:** Python 3.12 · FastAPI · Pydantic v2 · `httpx` · `jsonschema` (`Draft202012Validator`) · Google Cloud Firestore · Google Cloud Run (`asia-south1`)  
-**Core Invariant:** Strict neuro-symbolic separation—Gemini 4 *only* proposes function calls and semantic-drift analyses (`store: false`); deterministic Python validates schemas, simulates declared `x_effect_contract` outcomes, proves compatibility/disjointness, and issues every release gate verdict. Zero external tool execution. Zero data retention.
+**Core Invariant & Enterprise Mediation Role:** Strict neuro-symbolic separation—Gemini 4 *only* proposes function calls and semantic-drift analyses (`store: false`); deterministic Python mediates between proposed MCP/OpenAI/Gemini tool calls and action contracts during pre-release testing (catching English, Telugu, Hindi, and `TE-EN` negation/target errors before production with zero external tool execution), proves compatibility/disjointness, and emits every release verdict (`HOLD`/`UNVERIFIED`/`PASS_TESTED`), `gateway_policy` (`require_version_pinning`, `blocked_routes` for MCP/API gateways), and SARIF 2.1.0 report. Zero data retention.
 
 ## 1. Module Architecture
 

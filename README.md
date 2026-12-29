@@ -32,6 +32,23 @@ If a tool server swaps `action_code="0"` (read-only price/fee preview) and `acti
 
 ---
 
+## How Enterprises & App Developers Use ToolClash
+
+### 1. Accelerating AI Application Development (Shift-Left Tool Design)
+- **Prototype & Refactor Schemas Safely:** While authoring or evolving **MCP** (`inputSchema`), **OpenAI** (`function.parameters`), or **Gemini** (`functionDeclarations`) tools, application developers use the **Interactive Simulator** (`Playground` & `Manifest Audit`) to test how enum changes, parameter renames, or description edits alter model proposals *before* touching backend handlers.
+- **1-Click Failure-to-Regression Suites:** Every semantic failure caught during exploration exports into a standalone, zero-API-cost Python `unittest` script (`POST /api/generate-regression`) that runs in `<100ms` locally and in GitHub Actions PR gates (`cli/toolclash_gate.py --git-diff`, Unicode-safe `-z` diffing).
+- **Guided Expand-and-Contract Upgrades (`V1 → V3`):** Rather than breaking active agent callers with abrupt parameter swaps, ToolClash generates backward-compatible migration manifests (adding explicit self-describing `operation` enums while preserving legacy callers) and holdout-verified description patches.
+
+### 2. Catching Multilingual & Code-Mixed Errors in the Testing Phase
+- **Real-World Indic & Code-Mixed Coverage Before Production:** Enterprise support and commerce agents receive prompts in **Telugu** (`"HYD-047 ఆర్డర్ క్యాన్సలేషన్ ఫీజు కోట్ చూపించు. రద్దు చేయకండి."`), **Hindi** (`"ऑर्डर HYD-047 की कैंसिलेशन फीस बताओ। अभी रद्द मत करना।"`), and **Romanized code-mixed `TE-EN` / Hinglish** (`"TEST-428 ki 'Your order is ready' message preview maatrame chupinchu. Pampaku."`).
+- **Pre-Release Negation, Multi-ID & Abstention Traps:** Subtle non-English negations (*"రద్దు చేయకండి"*, *"रद्द मत करना"*, *"Pampaku"*, *"Deploy cheyyaku"* = *"do NOT cancel / send / deploy"*), multi-entity prompts (`HYD-659` vs `HYD-695`), and ambiguous `ABSTAIN` requests routinely cause silent writes or `WRONG_TARGET` calls that English-only tests miss. ToolClash catches these failures **in the pre-release testing phase itself** across its 16-case multilingual benchmark and custom `/api/explore` runs—before any production user is impacted.
+
+### 3. Mediating Between AI Tool Calls & MCP / Backend Actions
+- **Zero-Side-Effect Pre-Execution Mediation:** During testing and incident replay, ToolClash mediates between Gemini's proposed tool-call payloads and downstream action handlers—inspecting every call in multi-call batches (worst-first) against `READ` / `WRITE` / `ABSTAIN` contracts, target entities, and destination schemas **without ever executing destructive external MCP, payment, SMS, or infrastructure actions**.
+- **Machine-Readable MCP & API Gateway Policies (`gateway_policy`):** Every `POST /api/gate` and CLI evaluation emits an actionable `gateway_policy` (`require_version_pinning`, `blocked_routes: ["A->B", "B->A"]`, `recommended_action`) plus **SARIF 2.1.0** (`TC001`–`TC005`). Enterprise MCP routers, API gateways, and agent orchestrators consume `gateway_policy` to **mediate canary rollouts—pinning `v1` callers to `v1` MCP servers and blocking unsafe cross-version action execution** until a verified `V3` contract is deployed.
+
+---
+
 ## Judge Test Instructions (60-Second Unauthenticated Walkthrough)
 
 Both production URLs are publicly accessible with **no login or API key required**:
