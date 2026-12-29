@@ -489,3 +489,40 @@ test("bundle.py CSP scanner blocks bypasses, checks shop/web, and cache-busts re
   assert.match(shopHtml, /Loading model…/);
   assert.match(shopHtml, /SKU-104/);
 });
+
+test("Apple HIG polish & UX hygiene invariants hold across web and shop/web", () => {
+  const webJs = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
+  const webHtml = fs.readFileSync(path.join(__dirname, "../web/index.html"), "utf8");
+  const webCss = fs.readFileSync(path.join(__dirname, "../web/styles.css"), "utf8");
+  const shopJs = fs.readFileSync(path.join(__dirname, "../shop/web/app.js"), "utf8");
+  const shopHtml = fs.readFileSync(path.join(__dirname, "../shop/web/index.html"), "utf8");
+  const shopCss = fs.readFileSync(path.join(__dirname, "../shop/web/styles.css"), "utf8");
+
+  assert.match(webJs, /Simulated pinning: ON/);
+  assert.doesNotMatch(webJs, /Version pinning: ON/);
+  assert.match(webHtml, />SIMULATED · PINNED<\/text>/);
+  assert.match(webHtml, /id="pg-scenario-strip"/);
+  assert.match(webHtml, /id="pg-schema-gate"/);
+  assert.match(webHtml, /id="pg-align-map-btn"/);
+  assert.match(webHtml, /id="pg-adv-drawer"/);
+  assert.match(webHtml, /pathLength="100"/);
+  assert.match(webHtml, /id="ev-copy-preview-btn"/);
+  assert.match(webJs, /\$\("pg-target"\)\.placeholder =/);
+
+  assert.match(shopHtml, /id="pipe-handler-pill"/);
+  assert.match(shopJs, /function createProductArtworkSvg\(/);
+  assert.match(shopJs, /function appendFormattedText\(/);
+  assert.doesNotMatch(shopJs, /innerHTML|outerHTML|insertAdjacentHTML/);
+  assert.match(shopJs, /\$\("analyze-btn"\)\.disabled = busy \|\| !state\.lastTrace;/);
+
+  // Enforce zero stray hardcoded hex colors outside :root token blocks
+  const webCssBody = webCss.replace(/:root\s*\{[\s\S]*?\}/, "");
+  const shopCssBody = shopCss.replace(/:root\s*\{[\s\S]*?\}/, "");
+  assert.doesNotMatch(webCssBody, /#[0-9a-fA-F]{3,8}\b/);
+  assert.doesNotMatch(shopCssBody, /#[0-9a-fA-F]{3,8}\b/);
+
+  assert.match(webCss, /backdrop-filter:\s*saturate\(180%\)\s*blur\(20px\)/);
+  assert.match(shopCss, /backdrop-filter:\s*saturate\(180%\)\s*blur\(20px\)/);
+  assert.match(webCss, /font-variant-numeric:\s*tabular-nums/);
+  assert.match(shopCss, /font-variant-numeric:\s*tabular-nums/);
+});

@@ -58,7 +58,7 @@ If a tool server swaps `action_code="0"` (read-only price or fee preview) and `a
 1. **Canonical IR & Safe Schema Guards (`schemas.py`):** Normalizes MCP (`inputSchema`), OpenAI (`function.parameters`), and Gemini (`function_declarations` / `functionDeclarations`) into one `ToolSpec` IR. Validates Draft 2020-12 schemas, checks recursive nested `properties`/`items`/`additionalProperties` (with cycle-guarded local `$ref` resolution), rejects external/dangling/cyclic `$ref`s, and flags changed tools containing unsupported combinators (`oneOf`, `anyOf`, `allOf`, `not`, `if`/`then`/`else`, `dependentRequired`, `dependentSchemas`, `patternProperties`, `unevaluatedProperties`, `prefixItems`, `contains`, `uniqueItems`, `multipleOf`) as `UNVERIFIED` instead of silently passing.
 2. **Authoritative Neuro-Symbolic Engine (`evaluator.py`):** Evaluates multi-call proposals worst-first, computes `DISJOINT` / `CONFLICT` / `SHARED` / `UNKNOWN` proofs over declared `x_effect_contract` mappings (preserving explicit `None` and leading-zero keys), and generates standalone executable Python `unittest` regression scripts (`0` Gemini calls; supports single-capture `capture_b=None` packs).
 3. **Opaque Firestore Handoff & Deterministic Replay (`trace_store.py`, `shop/`):** BazaarAI persists validated `toolclash.handoff.v1` traces under a **144-bit** opaque `trace_id` (`secrets.token_urlsafe(18)`, `30`-minute TTL, `<900 KiB` cap) with per-session locks and generation tokens. `GET /api/traces/{trace_id}` computes **authoritative backend evaluation** (`A→A` and `A→B` only—never fabricating `B→A`/`B→B`). `POST /api/replay` replays immutable captured calls deterministically across `V1`/`V2`/`V3` (`0` Gemini calls) plus V3 dual-field conflict checking.
-4. **Three Remediations & Stale-Export Gating:** Description-only remediation (preserving `inputSchema` with holdout probes), editable Expand-and-Contract manifests (marking `STALE` on edit until retested), and reversible `0`-call version pinning (`180ms` SVG barrier preserving telemetry).
+4. **Interactive Packet Simulator, Three Remediations & Stale-Export Gating:** A Dark Obsidian dual-conduit SVG packet simulator (`✓ JSON Schema: VALID` gate, `760ms` packet comets, 4-column contract switchboard) pairs with description-only remediation (preserving `inputSchema` with holdout probes), editable Expand-and-Contract manifests (marking `STALE` on edit until retested), and reversible `0`-call version pinning (`SIMULATED · PINNED` SVG shield preserving telemetry).
 
 ### Exact Gemini 4 Usage (`gemini_client.py`)
 Every model call hits the stateless **Gemini 4 Interactions API v1** (`POST /v1/interactions`) using model ID **`gemini-helium`**, **`store=False`**, bounded retries (`429`/`500`/`502`/`503`/`504`), per-loop pooled `httpx.AsyncClient` + `asyncio.Semaphore(4)`, URL-encoded secret redaction, and strict `status`/`steps` parsing. `to_gemini_function_tools()` **recursively strips `x_effect_contract`** before every call so routing stays blind to ground-truth effects.
@@ -80,7 +80,7 @@ Verified in clean, unauthenticated headless Chrome sessions (`2026-12-28 UTC`) a
 3. **Firestore Opaque Handoff (`df7HE1s3TqIhk-9pfEwt2Kq4`):** Navigated to `https://toolclash-qloa43tc7a-el.a.run.app/?trace=df7HE1s3TqIhk-9pfEwt2Kq4`, preserved exact run ID and cart delta, displayed **Why Schema Validation Missed This**, and verified **`FORBIDDEN_WRITE` / `HOLD`** (and `F5` reload + `0`-call **`PINNED` / `BLOCKED`** verified cleanly).
 4. **Multilingual, Alt-SKU & `validated` Mode:** Verified V3 safe `READ` across EN (`shop-V3-4531af1f`), Telugu (`shop-V3-11b735b9`), and `SKU-105` (`shop-V3-c23f115e`); intentional `SKU-102` add (`shop-V3-54a488cc`); and ToolClash `validated` live **`FORBIDDEN_WRITE`** (`tc-CUSTOM-EXPLORE-48fb302b`).
 
-**Automated Verification Suite:** **`95/95`** Python `unittest` tests (`test_engine_deep.py` 23, `test_reliability.py` 8), **`27/27`** Node JS tests, **`3/3`** SMS checks, **`12/12`** responsive viewports (`1440×900` through `360×800`), CLI `AC=0` / `AB=2`, and `bundle.py --check` OK (`6` files + `shop/web/*` CSP scan).
+**Automated Verification Suite:** **`95/95`** Python `unittest` tests (`test_engine_deep.py` 23, `test_reliability.py` 8), **`28/28`** Node JS tests, **`3/3`** SMS checks, **`12/12`** responsive viewports (`1440×900` through `360×800`), CLI `AC=0` / `AB=2`, and `bundle.py --check` OK (`6` files + `shop/web/*` SHA-256/CSP check).
 
 ---
 
@@ -89,9 +89,9 @@ Verified in clean, unauthenticated headless Chrome sessions (`2026-12-28 UTC`) a
 **60-Second Unauthenticated Judge Walkthrough:**
 1. Open `https://toolclash-shop-qloa43tc7a-el.a.run.app` and select **`V2 · Drifted Canary`**.
 2. Send a price-only request (e.g., the `SKU-104` prompt above) and confirm the cart mutates from `₹0` to `₹3,199`.
-3. Click **Analyze in ToolClash** to open `https://toolclash-qloa43tc7a-el.a.run.app` with preserved `run_id`, arguments, and authoritative **`FORBIDDEN_WRITE`** verdict.
+3. Click **Analyze in ToolClash →** to open `https://toolclash-qloa43tc7a-el.a.run.app` with preserved `run_id`, arguments, and authoritative **`FORBIDDEN_WRITE`** verdict.
 4. Click **Simulate version pinning** to confirm **`PINNED` / `BLOCKED`** with `0` extra model calls.
-5. Return to BazaarAI, click **Reset demo**, select **`V3 · Verified Fix`**, and repeat (or run deterministic **`Replay captured call on V1 · V2 · V3`**) to verify **`READ`** with `Cart: 0 · ₹0`.
+5. Return to BazaarAI, click **Reset cart & chat**, select **`V3 · Verified Fix`**, and repeat (or run deterministic **`Compare on V1 · V2 · V3 (0 calls)`**) to verify **`READ`** with `Cart: 0 · ₹0`.
 
 **Local Setup Summary (`README.md` has full commands):** Install `requirements.txt` in a Python venv, optionally set `GEMINI_API_KEY` in `.env`, run `unittest`, `node --test`, and `bundle.py --check`, then start `uvicorn main:app --port 8080` (and `uvicorn shop.app:app --port 8081`).
 

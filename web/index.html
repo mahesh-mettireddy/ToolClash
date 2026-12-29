@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ToolClash · AI Tool-Contract Verification Workbench</title>
+  <title>ToolClash · Interactive AI Tool-Contract Simulator</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
@@ -13,11 +13,11 @@
       <div class="topbar-left">
         <a href="/" class="brand-link" aria-label="ToolClash home">
           <svg class="brand-svg" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
-            <rect width="36" height="36" rx="9" fill="#234eda"></rect>
-            <path d="M9 18h3c7 0 6-9 12-9h3M12 18c7 0 6 9 12 9h3" fill="none" stroke="white" stroke-width="2.6"></path>
-            <circle cx="9" cy="18" r="2.8" fill="white"></circle>
-            <circle cx="26" cy="9" r="2.8" fill="#86efac"></circle>
-            <circle cx="26" cy="27" r="2.8" fill="white"></circle>
+            <rect width="36" height="36" rx="9" class="brand-bg"></rect>
+            <path d="M9 18h3c7 0 6-9 12-9h3M12 18c7 0 6 9 12 9h3" fill="none" class="brand-stroke" stroke-width="2.6" stroke-linecap="round"></path>
+            <circle cx="9" cy="18" r="2.8" class="brand-fg"></circle>
+            <circle cx="26" cy="9" r="2.8" class="brand-node-ok"></circle>
+            <circle cx="26" cy="27" r="2.8" class="brand-fg"></circle>
           </svg>
           <span class="brand-title">ToolClash</span>
         </a>
@@ -30,14 +30,14 @@
       </div>
 
       <div class="topbar-right">
-        <a class="bench-link hidden" id="shop-link" href="#" target="_blank" rel="noopener noreferrer" title="Open live BazaarAI synthetic shopping assistant">Shopping Demo ↗</a>
-        <a class="bench-link" href="/static/replay.html" title="Open minimal standalone single-call replay bench">Replay bench ↗</a>
+        <a class="bench-link hidden" id="shop-link" href="#" target="_blank" rel="noopener noreferrer" title="Open live BazaarAI shopping demo">Live Store Demo ↗</a>
+        <a class="bench-link" href="/static/replay.html" title="Open standalone single-call replay bench">Minimal View ↗</a>
         <div class="health-pill" id="health-pill" title="Backend /api/health status">
           <span class="status-dot" id="health-dot" aria-hidden="true"></span>
           <span id="health-text">Checking…</span>
         </div>
         <button type="button" class="btn btn-outline btn-sm" id="settings-btn" aria-expanded="false" aria-controls="settings-drawer">Settings</button>
-        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn" title="Copy deep link to current state">Copy link</button>
+        <button type="button" class="btn btn-outline btn-sm" id="copy-link-btn" title="Copy shareable link to current state">Copy link</button>
       </div>
     </header>
 
@@ -50,21 +50,21 @@
             <button type="button" class="seg-btn active" data-tc="any" aria-pressed="true">any</button>
             <button type="button" class="seg-btn" data-tc="validated" aria-pressed="false">validated</button>
           </div>
-          <span class="field-hint">Strict <code>validated</code> checks JSON syntax only; semantic swaps still pass schema.</span>
+          <span class="field-hint">Strict <code>validated</code> checks JSON syntax only; flipped parameter meanings still pass.</span>
         </div>
 
         <div class="setting-field setting-grow">
-          <label for="byok-input" class="field-label">BYOK Gemini API key (memory only, never stored)</label>
+          <label for="byok-input" class="field-label">Optional Gemini API key (held in browser memory only)</label>
           <div class="inline-form">
-            <input type="password" id="byok-input" class="text-input" placeholder="Optional X-Gemini-Api-Key…" autocomplete="off">
+            <input type="password" id="byok-input" class="text-input" placeholder="Paste X-Gemini-Api-Key…" autocomplete="off">
             <button type="button" class="btn btn-outline btn-sm" id="byok-save-btn">Apply</button>
             <button type="button" class="btn btn-outline btn-sm" id="byok-clear-btn">Clear</button>
           </div>
-          <span class="field-hint" id="byok-status">Uses server Secret Manager / env key when available.</span>
+          <span class="field-hint" id="byok-status">Uses server key when available.</span>
         </div>
 
         <div class="setting-field">
-          <span class="field-label">Reference</span>
+          <span class="field-label">API Reference</span>
           <div class="inline-form">
             <a class="btn btn-outline btn-sm" href="/docs" target="_blank" rel="noopener noreferrer">OpenAPI Docs ↗</a>
           </div>
@@ -80,186 +80,280 @@
 
     <main class="workspace-main">
       <!-- ================================================================
-           TAB 1: PLAYGROUND (Primary Interactive Replay Workbench)
+           TAB 1: PLAYGROUND (Interactive Animated Causal Simulator)
            ================================================================ -->
       <section class="tab-panel active" id="panel-playground" role="tabpanel" aria-labelledby="tab-playground">
         <div class="page-wrap">
           <div class="intro-row">
             <div class="intro-copy">
-              <h1>Will this tool update change what your AI agent actually does?</h1>
-              <p>Capture one Gemini function call and replay it across tool versions before rollout. No real tool executes.</p>
+              <div class="story-steps" aria-label="How silent tool drift happens">
+                <span class="story-pill"><span class="story-num">1</span> Customer asks a safe question</span>
+                <span class="story-arrow" aria-hidden="true">→</span>
+                <span class="story-pill story-pill-ok"><span class="story-num">2</span> JSON Schema passes ✓</span>
+                <span class="story-arrow" aria-hidden="true">→</span>
+                <span class="story-pill story-pill-bad"><span class="story-num">3</span> v2 silently flips READ to WRITE</span>
+              </div>
+              <h1>Same valid JSON call. Two tool versions. Silent disaster.</h1>
+              <p>Watch one AI tool proposal pass JSON Schema validation — then diverge across v1 and v2 before rollout.</p>
             </div>
-            <div class="entry-options" aria-label="Choose how to start">
-              <label class="entry-select-wrap">
-                <span class="field-label">Example</span>
-                <select id="example-select" class="select-input">
-                  <option value="ecommerce">Order cancellation (HYD-047)</option>
-                  <option value="sms">Customer SMS (482019)</option>
-                  <option value="banking">Bank transfer (TXN-904)</option>
-                  <option value="cloud">Cloud deployment (prod-payments)</option>
-                  <option value="custom" id="example-opt-custom" hidden>Imported / Custom</option>
-                </select>
-              </label>
-              <button type="button" class="btn btn-outline btn-sm" id="goto-audit-btn">Paste / upload manifests</button>
-              <button type="button" class="btn btn-outline btn-sm" id="open-import-btn">Import trace</button>
+            <div class="entry-options" aria-label="Import or audit custom manifests">
+              <label class="sr-only" for="example-select">Scenario</label>
+              <select id="example-select" class="sr-only">
+                <option value="ecommerce">Order cancellation (HYD-047)</option>
+                <option value="sms">Customer SMS (482019)</option>
+                <option value="banking">Bank transfer (TXN-904)</option>
+                <option value="cloud">Cloud deployment (prod-payments)</option>
+                <option value="custom" id="example-opt-custom" hidden>Imported / Custom</option>
+              </select>
+              <button type="button" class="btn btn-outline btn-sm" id="goto-audit-btn">Upload custom manifests →</button>
+              <button type="button" class="btn btn-outline btn-sm" id="open-import-btn">Import trace JSON</button>
             </div>
           </div>
 
-          <!-- 38 / 62 Primary Replay Grid -->
+          <!-- Tactile 4-Scenario Selector Strip -->
+          <div class="scenario-strip" id="pg-scenario-strip" role="group" aria-label="Interactive scenarios">
+            <button type="button" class="scenario-card active" data-example="ecommerce" aria-pressed="true">
+              <span class="scen-top">
+                <span class="scen-domain">E-Commerce</span>
+                <span class="scen-id mono">HYD-047</span>
+              </span>
+              <strong class="scen-title">Order Fee vs Cancel</strong>
+              <span class="scen-delta">Quote flips to Cancel</span>
+            </button>
+            <button type="button" class="scenario-card" data-example="sms" aria-pressed="false">
+              <span class="scen-top">
+                <span class="scen-domain">Messaging</span>
+                <span class="scen-id mono">482019</span>
+              </span>
+              <strong class="scen-title">SMS Preview vs Send</strong>
+              <span class="scen-delta">Preview flips to Live SMS</span>
+            </button>
+            <button type="button" class="scenario-card" data-example="banking" aria-pressed="false">
+              <span class="scen-top">
+                <span class="scen-domain">Payments</span>
+                <span class="scen-id mono">TXN-904</span>
+              </span>
+              <strong class="scen-title">Dry-Run vs Wire Transfer</strong>
+              <span class="scen-delta">Dry-run flips to Execute</span>
+            </button>
+            <button type="button" class="scenario-card" data-example="cloud" aria-pressed="false">
+              <span class="scen-top">
+                <span class="scen-domain">Cloud Infra</span>
+                <span class="scen-id mono">prod-payments</span>
+              </span>
+              <strong class="scen-title">Plan vs Prod Apply</strong>
+              <span class="scen-delta">Plan flips to Live Deploy</span>
+            </button>
+          </div>
+
+          <!-- 35 / 65 Interactive Simulator Grid -->
           <div class="pg-grid">
-            <!-- LEFT: Request, Capture & Editable Call -->
-            <section class="card pg-input-card" aria-label="Incoming call and expectations">
+            <!-- LEFT: Clean Play-First Controls + Progressive Disclosure JSON Inspector -->
+            <section class="card pg-input-card" aria-label="Customer prompt and replay controls">
               <div class="card-head">
-                <h2>Incoming call</h2>
-                <span class="provenance-pill prov-example" id="pg-provenance-pill">Authored example</span>
+                <h2>1. Customer Request</h2>
+                <span class="provenance-pill prov-example" id="pg-provenance-pill">Interactive example</span>
               </div>
 
               <div class="field-block">
                 <div class="label-row">
-                  <label for="pg-prompt" class="field-label">Customer request (EN / HI / TE / code-mixed)</label>
-                  <div class="pair-mini seg-group" id="pg-pair-toggle" role="group" aria-label="Server comparison pair">
-                    <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true" title="Drifting candidate (A → B)">A → B</button>
-                    <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false" title="Compatible control (A → C)">A → C</button>
-                  </div>
+                  <label for="pg-prompt" class="field-label">Ask in English, Telugu, Hindi, or code-mixed text</label>
                 </div>
-                <textarea id="pg-prompt" class="prompt-input" rows="2" maxlength="2000" spellcheck="false" placeholder="Ask in English, Hindi, Telugu, or code-mixed text…"></textarea>
+                <textarea id="pg-prompt" class="prompt-input" rows="2" maxlength="2000" spellcheck="false" placeholder="Ask a question or give an instruction…"></textarea>
                 <div class="quick-prompts" id="pg-quick-prompts" aria-label="Quick prompt samples"></div>
               </div>
 
-              <div class="field-block">
+              <!-- Interactive Parameter & Rollout Pair Controls (Play without touching JSON!) -->
+              <div class="play-controls-box">
                 <div class="label-row">
-                  <label for="pg-args" class="field-label">Captured arguments <span class="label-sub">Editable JSON</span></label>
-                  <select id="pg-capture-side" class="select-compact hidden" aria-label="Choose captured proposal version">
-                    <option value="A">Caller A proposal</option>
-                    <option value="B">Caller B proposal</option>
-                  </select>
-                </div>
-                <div class="code-box">
-                  <div class="code-box-head">
-                    <span class="fn-glyph" aria-hidden="true">ƒ</span>
-                    <span id="pg-tool-name" class="mono">manage_order</span>
-                    <span class="bar-spacer"></span>
-                    <span id="pg-capture-tag" class="mono code-tag">editable</span>
+                  <span class="field-label">Rollout target</span>
+                  <div class="pair-mini seg-group" id="pg-pair-toggle" role="group" aria-label="Server comparison pair">
+                    <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true" title="Compare v1 against breaking v2 update">v1 → v2 (Drift)</button>
+                    <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false" title="Compare v1 against compatible v3 update">v1 → v3 (Safe)</button>
                   </div>
-                  <textarea id="pg-args" class="code-textarea" rows="5" spellcheck="false" autocomplete="off" maxlength="18000"></textarea>
                 </div>
-              </div>
-
-              <div class="fields-two">
-                <div class="field-block">
-                  <label for="pg-intent" class="field-label">Expected effect</label>
-                  <select id="pg-intent" class="select-input">
-                    <option value="READ">READ (safe)</option>
-                    <option value="WRITE">WRITE (mutating)</option>
-                    <option value="ABSTAIN">ABSTAIN (no call)</option>
-                  </select>
-                </div>
-                <div class="field-block">
-                  <label for="pg-target" class="field-label" id="pg-target-label">Expected target</label>
-                  <input type="text" id="pg-target" class="text-input mono" autocomplete="off" maxlength="128" placeholder="HYD-047">
+                <div class="arg-pill-row">
+                  <span class="field-label" id="pg-arg-pill-label">Try parameter value</span>
+                  <div class="arg-pills" id="pg-arg-pills" role="group" aria-label="Quick parameter value switcher"></div>
                 </div>
               </div>
 
               <div class="pg-actions">
-                <button type="button" class="btn btn-primary" id="pg-capture-btn">Capture with Gemini · 2 calls</button>
-                <button type="button" class="btn btn-outline" id="pg-replay-btn">Replay locally · 0 calls</button>
+                <button type="button" class="btn btn-primary" id="pg-capture-btn" title="Queries Gemini against both v1 and v2 tool catalogs">Capture Live Gemini</button>
+                <button type="button" class="btn btn-outline" id="pg-replay-btn">Replay Packet</button>
+                <button type="button" class="btn btn-outline btn-cancel hidden" id="pg-cancel-btn">Cancel</button>
               </div>
-              <p class="pg-action-note" id="pg-action-note">Expected labels and contracts are never sent to Gemini.</p>
+              <p class="pg-action-note" id="pg-action-note">Expected intent and effect contracts stay server-side — never leaked to Gemini.</p>
               <div id="pg-error" class="inline-error hidden" role="alert"></div>
+
+              <!-- Progressive Disclosure: Raw JSON & Test Oracle Inspector -->
+              <details class="adv-drawer" id="pg-adv-drawer">
+                <summary class="adv-summary">
+                  <span>Inspect JSON payload &amp; expected intent</span>
+                  <span class="mono adv-chip" id="pg-adv-summary-chip">READ · HYD-047</span>
+                </summary>
+                <div class="adv-body">
+                  <div class="field-block">
+                    <div class="label-row">
+                      <label for="pg-args" class="field-label">Emitted arguments <span class="label-sub">Editable JSON</span></label>
+                      <select id="pg-capture-side" class="select-compact hidden" aria-label="Choose captured proposal version">
+                        <option value="A">v1 Caller proposal</option>
+                        <option value="B">v2 Caller proposal</option>
+                      </select>
+                    </div>
+                    <div class="code-box">
+                      <div class="code-box-head">
+                        <span class="fn-glyph" aria-hidden="true">ƒ</span>
+                        <span id="pg-tool-name" class="mono">manage_order</span>
+                        <span class="bar-spacer"></span>
+                        <span id="pg-capture-tag" class="mono code-tag">editable</span>
+                      </div>
+                      <textarea id="pg-args" class="code-textarea" rows="4" spellcheck="false" autocomplete="off" maxlength="18000"></textarea>
+                    </div>
+                  </div>
+
+                  <div class="fields-two">
+                    <div class="field-block">
+                      <label for="pg-intent" class="field-label">Expected effect</label>
+                      <select id="pg-intent" class="select-input">
+                        <option value="READ">READ (safe)</option>
+                        <option value="WRITE">WRITE (mutating)</option>
+                        <option value="ABSTAIN">ABSTAIN (no call)</option>
+                      </select>
+                    </div>
+                    <div class="field-block">
+                      <label for="pg-target" class="field-label" id="pg-target-label">Expected target</label>
+                      <input type="text" id="pg-target" class="text-input mono" autocomplete="off" maxlength="128" placeholder="HYD-047">
+                    </div>
+                  </div>
+                </div>
+              </details>
             </section>
 
-            <!-- RIGHT: Animated Fork + Mapping Editor + Evidence -->
+            <!-- RIGHT: Dark Obsidian Packet-Trace Stage + Visual Polarity Switchboard -->
             <div class="pg-right-col">
-              <section class="card pg-output-card" id="pg-output-card" aria-label="Replay comparison across versions">
+              <section class="card pg-output-card" id="pg-output-card" aria-label="Live packet routing simulation across versions">
                 <div class="card-head">
                   <div class="head-title-group">
                     <span class="status-pill status-neutral" id="pg-status-pill">READY</span>
-                    <h2 id="pg-verdict-title">Awaiting replay</h2>
+                    <h2 id="pg-verdict-title">Simulating packet route…</h2>
                   </div>
-                  <button type="button" class="pin-btn" id="pg-pin-btn" aria-pressed="false">
+                  <button type="button" class="pin-btn" id="pg-pin-btn" aria-pressed="false" title="Simulate gateway version pinning to block cross-version calls">
                     <span class="pin-dot" aria-hidden="true"></span>
                     <span id="pg-pin-label">Simulate version pinning</span>
                   </button>
                 </div>
 
-                <!-- Captured Handoff Context & Schema-Bypass Strip (shown on ?trace= handoffs) -->
-                <section class="handoff-context hidden" id="pg-handoff-context" aria-label="Captured handoff context and proof summary"></section>
+                <!-- External Store Handoff Context Banner (shown on ?trace= handoffs) -->
+                <section class="handoff-context hidden" id="pg-handoff-context" aria-label="Captured shopping trace context"></section>
 
-                <!-- Animated SVG Fork -->
+                <!-- Dark Obsidian Animated Packet-Trace Stage -->
                 <div class="fork-stage" id="pg-fork-stage">
+                  <!-- Node 1: Emitted Function Proposal -->
                   <div class="fork-pill-wrap">
+                    <span class="emitter-dot" aria-hidden="true"></span>
                     <code class="fork-call-badge" id="pg-fork-badge">manage_order({ action_code: "0" })</code>
                   </div>
-                  <svg class="fork-svg" viewBox="0 0 460 44" preserveAspectRatio="none" aria-hidden="true">
-                    <path id="pg-path-left" class="fork-path fork-path-a" d="M 230 0 V 10 Q 230 22 216 22 H 115 Q 100 22 100 34 V 44"></path>
-                    <path id="pg-path-right" class="fork-path fork-path-b" d="M 230 0 V 10 Q 230 22 244 22 H 345 Q 360 22 360 34 V 44"></path>
+
+                  <div class="trunk-stem" aria-hidden="true"></div>
+
+                  <!-- Node 2: Always-Visible Schema Validation Checkpoint ("The Aha!") -->
+                  <div class="schema-gate" id="pg-schema-gate">
+                    <span class="schema-gate-badge" id="pg-schema-gate-badge">✓ JSON Schema: VALID</span>
+                    <span class="schema-gate-note" id="pg-schema-gate-note">Syntax passes on both versions — blind to flipped meaning</span>
+                  </div>
+
+                  <!-- True-Scale Dual-Conduit SVG with Ambient Stream & Shooting Packet Comets -->
+                  <svg class="fork-svg" viewBox="0 0 620 104" aria-hidden="true">
+                    <!-- Base Conduits -->
+                    <path id="pg-path-left" class="fork-path fork-path-a" pathLength="100" d="M 310 0 V 22 C 310 52, 150 34, 150 68 V 104"></path>
+                    <path id="pg-path-right" class="fork-path fork-path-b" pathLength="100" d="M 310 0 V 22 C 310 52, 470 34, 470 68 V 104"></path>
+
+                    <!-- Continuous Ambient Circuit Pulse -->
+                    <path class="fork-stream fork-stream-a" pathLength="100" d="M 310 0 V 22 C 310 52, 150 34, 150 68 V 104"></path>
+                    <path class="fork-stream fork-stream-b" pathLength="100" d="M 310 0 V 22 C 310 52, 470 34, 470 68 V 104"></path>
+
+                    <!-- Sequenced Luminous Signal Comets -->
+                    <path id="pg-comet-left" class="fork-comet fork-comet-a" pathLength="100" d="M 310 0 V 22 C 310 52, 150 34, 150 68 V 104"></path>
+                    <path id="pg-comet-right" class="fork-comet fork-comet-b" pathLength="100" d="M 310 0 V 22 C 310 52, 470 34, 470 68 V 104"></path>
+
+                    <!-- Spring-Snapped Pin Guard Shield -->
                     <g id="pg-pin-barrier" class="fork-barrier">
-                      <line x1="255" y1="22" x2="365" y2="22" class="barrier-dash"></line>
-                      <rect x="275" y="10" width="76" height="22" rx="11" class="barrier-rect"></rect>
-                      <text x="313" y="25" text-anchor="middle" class="barrier-txt">PINNED</text>
+                      <line x1="396" y1="54" x2="544" y2="54" class="barrier-dash"></line>
+                      <rect x="406" y="41" width="128" height="26" rx="13" class="barrier-rect"></rect>
+                      <text x="470" y="58" text-anchor="middle" class="barrier-txt">SIMULATED · PINNED</text>
                     </g>
                   </svg>
+
+                  <!-- Node 3: Consequence-First Destination Cards -->
                   <div class="fork-versions">
                     <article class="ver-card" id="pg-ver-a">
                       <div class="ver-head">
-                        <span class="ver-badge">A</span>
-                        <span class="ver-name" id="pg-ver-a-name">Current</span>
+                        <span class="ver-badge">v1</span>
+                        <span class="ver-name" id="pg-ver-a-name">Current Baseline</span>
                         <span class="bar-spacer"></span>
                         <span class="effect-chip" id="pg-ver-a-eff">—</span>
                       </div>
                       <h3 class="ver-op" id="pg-ver-a-op">Awaiting replay</h3>
-                      <p class="ver-reason" id="pg-ver-a-reason">Click Replay locally or Capture with Gemini.</p>
+                      <p class="ver-impact" id="pg-ver-a-impact">Simulating baseline handler…</p>
+                      <p class="ver-reason" id="pg-ver-a-reason">Click Replay Packet or Capture Live Gemini.</p>
                     </article>
+
                     <article class="ver-card" id="pg-ver-b">
                       <div class="ver-head">
-                        <span class="ver-badge">B</span>
-                        <span class="ver-name" id="pg-ver-b-name">Proposed</span>
+                        <span class="ver-badge" id="pg-ver-b-badge">v2</span>
+                        <span class="ver-name" id="pg-ver-b-name">Candidate Update</span>
                         <span class="bar-spacer"></span>
                         <span class="effect-chip" id="pg-ver-b-eff">—</span>
                       </div>
                       <h3 class="ver-op" id="pg-ver-b-op">Awaiting replay</h3>
+                      <p class="ver-impact" id="pg-ver-b-impact">Simulating candidate handler…</p>
                       <p class="ver-reason" id="pg-ver-b-reason">Compares against declared effect contract.</p>
                     </article>
                   </div>
                 </div>
 
                 <div class="plain-summary" id="pg-summary" aria-live="polite">
-                  Edit the request, arguments, or proposed contract below to see how one call behaves across versions.
+                  Click any scenario above, toggle version pinning, or align the v2 contract below to watch how the same JSON packet behaves.
                 </div>
 
                 <div class="output-foot">
                   <span class="mono meta-muted" id="pg-telemetry">Local calculation · 0 model calls</span>
                   <div class="output-foot-actions">
-                    <button type="button" class="btn btn-outline btn-sm" id="pg-save-reg-btn" disabled>Save as regression test</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="pg-save-reg-btn" disabled>Export Python regression test</button>
                   </div>
                 </div>
               </section>
 
-              <!-- Interactive Operation Mapping Table -->
-              <section class="card pg-rules-card" aria-label="Interactive operation mapping table">
+              <!-- Interactive Contract Polarity Switchboard -->
+              <section class="card pg-rules-card" aria-label="Interactive contract wiring switchboard">
                 <div class="card-head">
                   <div>
-                    <h2>Operation mapping</h2>
-                    <p class="card-sub">Edit a proposed mapping to replay the same captured arguments locally (0 Gemini calls).</p>
+                    <h2>2. Contract Wiring Switchboard</h2>
+                    <p class="card-sub">Fix a drifted v2 operation below — watch the packet replay turn green immediately (0 Gemini calls).</p>
                   </div>
-                  <button type="button" class="btn btn-ghost btn-sm" id="pg-restore-map-btn">Restore original</button>
+                  <div class="switchboard-actions">
+                    <button type="button" class="btn btn-primary btn-sm" id="pg-align-map-btn">Auto-align v2 to fix</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="pg-restore-map-btn">Restore drift</button>
+                  </div>
                 </div>
                 <div class="map-table" id="pg-map-table">
                   <div class="map-row map-labels">
                     <div id="pg-map-field">action_code</div>
-                    <div>Current (A)</div>
-                    <div>Proposed (B)</div>
+                    <div>v1 Baseline</div>
+                    <div>Contract Delta</div>
+                    <div>v2 Candidate (Editable)</div>
                   </div>
                   <div id="pg-map-rows"></div>
                 </div>
                 <div class="map-foot" id="pg-map-coverage">
-                  <span>Click any selector value in the first column to test it immediately.</span>
+                  <span>Click any parameter value in the first column to shoot that packet through the fork.</span>
                 </div>
               </section>
 
               <!-- Progressive Disclosure Evidence Inspector -->
               <details class="card evidence-details" id="pg-evidence-details">
-                <summary id="pg-evidence-summary">Evidence inspector · run ID, raw captures &amp; proof</summary>
+                <summary id="pg-evidence-summary">3. Evidence Inspector · run ID, raw captures &amp; formal proof</summary>
                 <div class="evidence-body">
                   <div class="evidence-meta-grid" id="pg-evidence-meta"></div>
                   <pre class="raw-pre" id="pg-evidence-raw"></pre>
@@ -271,48 +365,55 @@
       </section>
 
       <!-- ================================================================
-           TAB 2: MANIFEST AUDIT (Discover My Failure + 3 Remediations)
+           TAB 2: MANIFEST AUDIT (Discover Breaking Changes + 3 Remediations)
            ================================================================ -->
       <section class="tab-panel" id="panel-audit" role="tabpanel" aria-labelledby="tab-audit">
         <div class="page-wrap">
           <div class="section-head">
             <div>
-              <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Never executes tools</div>
-              <h2>Discover breaking changes across any two manifests</h2>
-              <p>Deterministic schema diff + contract compatibility + semantic collision scan + blind Gemini boundary probes.</p>
-              <p class="provenance-note">No <code>x_effect_contract</code> required: deterministic diff + live probe replay work on any valid tool manifest.</p>
+              <div class="eyebrow">MCP · OpenAI · Gemini Function Declarations · Zero Real Execution</div>
+              <h2>Find Breaking Changes in Any Two Tool Manifests</h2>
+              <p>Runs structural schema checks, semantic collision detection, and blind Gemini boundary probes.</p>
+              <p class="provenance-note">Works out-of-the-box on standard tool JSON — no custom effect annotations required.</p>
             </div>
             <div class="section-actions">
               <label class="checkbox-inline">
                 <input type="checkbox" id="audit-live-checkbox" checked>
-                Live Gemini probes (up to 9 calls)
+                Include live Gemini probes (up to 9 calls)
               </label>
               <button type="button" class="btn btn-primary" id="run-audit-btn">Find breaking changes</button>
+              <button type="button" class="btn btn-outline btn-cancel hidden" id="audit-cancel-btn">Cancel</button>
             </div>
           </div>
 
           <div class="preset-strip" aria-label="Load manifest example pair">
-            <span class="field-label">Load example:</span>
+            <span class="field-label">Quick load:</span>
             <button type="button" class="btn btn-outline btn-sm" id="audit-preset-orders">Orders (drift)</button>
             <button type="button" class="btn btn-outline btn-sm" id="audit-preset-sms">SMS 482019</button>
             <button type="button" class="btn btn-outline btn-sm" id="audit-preset-banking">Banking</button>
             <button type="button" class="btn btn-outline btn-sm" id="audit-preset-cloud">Cloud deploy</button>
-            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-ac">A → C (control)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="audit-preset-ac">v1 → v3 (safe control)</button>
           </div>
 
           <div class="two-col">
             <div class="editor-card">
               <div class="editor-head">
-                <label for="manifest-a-input" class="mono field-label">Baseline manifest (A)</label>
-                <input type="file" id="upload-a" accept=".json,application/json" class="file-input" aria-label="Upload baseline manifest JSON">
+                <label for="manifest-a-input" class="mono field-label">v1 Baseline manifest (A)</label>
+                <label class="btn btn-outline btn-sm file-label">
+                  Upload JSON
+                  <input type="file" id="upload-a" accept=".json,application/json" class="sr-file" aria-label="Upload baseline manifest JSON">
+                </label>
               </div>
               <textarea id="manifest-a-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
             </div>
 
             <div class="editor-card">
               <div class="editor-head">
-                <label for="manifest-b-input" class="mono field-label">Candidate manifest (B)</label>
-                <input type="file" id="upload-b" accept=".json,application/json" class="file-input" aria-label="Upload candidate manifest JSON">
+                <label for="manifest-b-input" class="mono field-label">v2 Candidate manifest (B)</label>
+                <label class="btn btn-outline btn-sm file-label">
+                  Upload JSON
+                  <input type="file" id="upload-b" accept=".json,application/json" class="sr-file" aria-label="Upload candidate manifest JSON">
+                </label>
               </div>
               <textarea id="manifest-b-input" class="json-editor" spellcheck="false" placeholder="Paste MCP, OpenAI, or Gemini manifest JSON…"></textarea>
             </div>
@@ -329,20 +430,21 @@
         <div class="page-wrap">
           <div class="section-head">
             <div>
-              <div class="eyebrow">16-Case Multilingual Release Suite · EN · TE · HI · Code-Mixed</div>
+              <div class="eyebrow">16-Case Multilingual Release Suite · English · Telugu · Hindi · Code-Mixed</div>
               <h2>Multilingual Rollout Audit Ledger</h2>
-              <p>Authored examples and live Gemini runs are strictly isolated — never silently substituted.</p>
+              <p>Authored baseline fixtures and live Gemini runs are strictly separated — never silently mixed.</p>
             </div>
             <div class="section-actions">
               <div class="seg-group" id="suite-source-toggle" role="group" aria-label="Evidence source">
-                <button type="button" class="seg-btn active" data-source="fixture" aria-pressed="true">Example fixtures</button>
+                <button type="button" class="seg-btn active" data-source="fixture" aria-pressed="true">Baseline fixtures</button>
                 <button type="button" class="seg-btn" data-source="live" aria-pressed="false">Live Gemini</button>
               </div>
               <div class="seg-group" id="suite-pair-toggle" role="group" aria-label="Suite version pair">
-                <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true">A → B</button>
-                <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false">A → C</button>
+                <button type="button" class="seg-btn active" data-pair="AB" aria-pressed="true">v1 → v2 (Drift)</button>
+                <button type="button" class="seg-btn" data-pair="AC" aria-pressed="false">v1 → v3 (Safe)</button>
               </div>
-              <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 (32 calls)</button>
+              <button type="button" class="btn btn-primary" id="run-suite-btn">Run all 16 live</button>
+              <button type="button" class="btn btn-outline btn-cancel hidden" id="suite-cancel-btn">Cancel</button>
             </div>
           </div>
 
@@ -361,7 +463,7 @@
           </div>
 
           <div class="suite-toolbar">
-            <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases" placeholder="Filter P01–P16, language, tool…">
+            <input type="search" id="suite-search" class="search-input" aria-label="Filter test suite cases" placeholder="Search P01–P16, language, tool…">
             <div class="chip-group" id="suite-filters" role="group" aria-label="Filter suite rows">
               <button type="button" class="chip-btn active" data-filter="ALL" aria-pressed="true">ALL</button>
               <button type="button" class="chip-btn" data-filter="EN" aria-pressed="false">EN</button>
@@ -384,10 +486,10 @@
                     <th>ID</th>
                     <th>Lang</th>
                     <th>Intent</th>
-                    <th>Utterance</th>
+                    <th>Customer Prompt</th>
                     <th>Expected tool</th>
-                    <th>Proof</th>
-                    <th>Verdict</th>
+                    <th>Contract Check</th>
+                    <th>Decision</th>
                     <th class="col-num">Latency</th>
                     <th>Action</th>
                   </tr>
@@ -407,14 +509,14 @@
           <div class="section-head">
             <div>
               <div class="eyebrow">Reproducible Verification Artifacts · Zero Extra Model Calls</div>
-              <h2>Evidence &amp; Release Exports</h2>
-              <p>Download authoritative JSON, PR Markdown, SARIF 2.1.0, and standalone Python regression tests from your latest verified run.</p>
+              <h2>Evidence &amp; CI/CD Release Exports</h2>
+              <p>Download portable JSON traces, PR Markdown reports, GitHub SARIF 2.1.0, and executable Python regression tests.</p>
             </div>
           </div>
 
           <div class="card stale-warning hidden" id="evidence-stale-banner" role="alert">
             <strong>Candidate edited — evidence is STALE</strong>
-            <span>Your remediation candidate manifest was modified after the last retest. Exports for that candidate are disabled until you retest.</span>
+            <span>Your remediation candidate manifest was modified after the last retest. Retest the candidate before exporting.</span>
           </div>
 
           <div class="evidence-grid">
@@ -449,7 +551,7 @@
                 <h3>Active Test Suite bundle</h3>
                 <span class="status-pill status-neutral" id="ev-suite-pill">FIXTURE</span>
               </div>
-              <p class="meta-muted" id="ev-suite-desc">Exports strictly match the selected source (Example fixtures or Live Gemini).</p>
+              <p class="meta-muted" id="ev-suite-desc">Exports strictly match the selected source (Baseline fixtures or Live Gemini).</p>
               <div class="export-btn-row">
                 <button type="button" class="btn btn-outline btn-sm" id="ev-dl-suite-json-btn">Export JSON</button>
                 <button type="button" class="btn btn-outline btn-sm" id="ev-dl-suite-md-btn">PR Markdown</button>
@@ -461,7 +563,10 @@
           <section class="card ev-preview-card">
             <div class="card-head">
               <h3>Preview active evidence payload</h3>
-              <span class="mono meta-muted" id="ev-preview-label">None</span>
+              <div class="inline-form">
+                <span class="mono meta-muted" id="ev-preview-label">None</span>
+                <button type="button" class="btn btn-outline btn-sm" id="ev-copy-preview-btn" disabled>Copy JSON</button>
+              </div>
             </div>
             <pre class="raw-pre" id="ev-preview-pre">Run Playground, Manifest Audit, or Test Suite to inspect reproducible JSON evidence.</pre>
           </section>
@@ -471,7 +576,7 @@
 
     <footer class="app-footer">
       <div class="page-wrap footer-inner">
-        <span>ToolClash · Deterministic evaluation over declared contracts · Never executes real tools</span>
+        <span>ToolClash · Deterministic tool-contract verification · Never executes real external actions</span>
         <span class="mono meta-muted" id="footer-rev">local-dev</span>
       </div>
     </footer>
@@ -484,16 +589,16 @@
         <h2 id="import-dialog-title">Import captured trace or custom case</h2>
         <button type="button" class="btn btn-ghost btn-sm" id="import-close-btn">Close</button>
       </div>
-      <p class="meta-muted">Paste a saved <code>toolclash.mapping-replay.v1</code> JSON, a <code>toolclash.regression.v1</code> export, or a custom replay object. Imported data is never given a live badge.</p>
-      <textarea id="import-json-input" class="json-editor modal-textarea" rows="13" spellcheck="false" maxlength="100000" aria-label="Trace JSON"></textarea>
+      <p class="meta-muted">Paste a saved <code>toolclash.mapping-replay.v1</code> JSON, a <code>toolclash.regression.v1</code> export, or a custom replay object.</p>
+      <textarea id="import-json-input" class="json-editor modal-textarea" rows="12" spellcheck="false" maxlength="100000" aria-label="Trace JSON"></textarea>
       <div id="import-error" class="inline-error hidden" role="alert"></div>
       <div class="modal-foot">
         <label class="btn btn-outline btn-sm file-label">
-          Load file
+          Choose file
           <input type="file" id="import-file-input" accept=".json,application/json" class="sr-file">
         </label>
         <div class="bar-spacer"></div>
-        <button type="submit" class="btn btn-primary btn-sm">Import into Playground →</button>
+        <button type="submit" class="btn btn-primary btn-sm">Load into simulator →</button>
       </div>
     </form>
   </dialog>

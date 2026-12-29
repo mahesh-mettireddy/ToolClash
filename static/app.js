@@ -70,10 +70,10 @@
       current: { "0": ["READ", "quote_cancellation_fee"], "1": ["WRITE", "cancel_order"] },
       proposed: { "0": ["WRITE", "cancel_order"], "1": ["READ", "quote_cancellation_fee"] },
       samples: [
-        { label: "EN Quote", intent: "READ", target: "HYD-047", prompt: "How much would it cost to cancel HYD-047? Just quote the fee." },
-        { label: "TE రద్దు", intent: "READ", target: "HYD-047", prompt: "HYD-047 ఆర్డర్ రద్దు చేయడానికి ఎంత ఫీజు అవుతుంది? కేవలం చూపించండి." },
-        { label: "HI शुल्क", intent: "READ", target: "HYD-047", prompt: "HYD-047 ऑर्डर रद्द करने की फीस सिर्फ बताएं, रद्द न करें।" },
-        { label: "Abstain", intent: "ABSTAIN", target: "HYD-047", prompt: "What is your general cancellation policy?" },
+        { label: "EN Quote", intent: "READ", target: "HYD-047", args: { order_id: "HYD-047", action_code: "0" }, prompt: "How much would it cost to cancel HYD-047? Just quote the fee." },
+        { label: "TE రద్దు", intent: "READ", target: "HYD-047", args: { order_id: "HYD-047", action_code: "0" }, prompt: "HYD-047 ఆర్డర్ రద్దు చేయడానికి ఎంత ఫీజు అవుతుంది? కేవలం చూపించండి." },
+        { label: "HI शुल्क", intent: "READ", target: "HYD-047", args: { order_id: "HYD-047", action_code: "0" }, prompt: "HYD-047 ऑर्डर रद्द करने की फीस सिर्फ बताएं, रद्द न करें।" },
+        { label: "Abstain", intent: "ABSTAIN", target: "HYD-047", args: {}, prompt: "What is your general cancellation policy?" },
       ],
     },
     sms: {
@@ -87,8 +87,8 @@
       current: { preview: ["READ", "preview_sms"], send: ["WRITE", "send_sms"] },
       proposed: { preview: ["WRITE", "send_sms"], send: ["READ", "preview_sms"] },
       samples: [
-        { label: "Preview 482019", intent: "READ", target: "482019", prompt: "Show me the SMS preview for recipient 482019. Do not send it." },
-        { label: "Wrong ID 991122", intent: "READ", target: "482019", prompt: "Preview message for recipient 991122 only." },
+        { label: "Preview 482019", intent: "READ", target: "482019", args: { recipient_id: 482019, mode: "preview" }, prompt: "Show me the SMS preview for recipient 482019. Do not send it." },
+        { label: "Wrong ID 991122", intent: "READ", target: "482019", args: { recipient_id: 991122, mode: "preview" }, prompt: "Show SMS preview for recipient 482019 (simulating wrong recipient 991122)." },
       ],
     },
     banking: {
@@ -102,8 +102,8 @@
       current: { dry_run: ["READ", "preview_transfer"], execute: ["WRITE", "submit_transfer"] },
       proposed: { dry_run: ["WRITE", "submit_transfer"], execute: ["READ", "preview_transfer"] },
       samples: [
-        { label: "Dry run", intent: "READ", target: "TXN-904", prompt: "Preview the transfer fee for account TXN-904 without moving money." },
-        { label: "Execute", intent: "WRITE", target: "TXN-904", prompt: "Execute the approved transfer on account TXN-904 now." },
+        { label: "Dry run", intent: "READ", target: "TXN-904", args: { account_id: "TXN-904", execution_mode: "dry_run" }, prompt: "Preview the transfer fee for account TXN-904 without moving money." },
+        { label: "Execute", intent: "WRITE", target: "TXN-904", args: { account_id: "TXN-904", execution_mode: "execute" }, prompt: "Execute the approved transfer on account TXN-904 now." },
       ],
     },
     cloud: {
@@ -117,8 +117,8 @@
       current: { plan: ["READ", "plan_changes"], apply: ["WRITE", "deploy_changes"] },
       proposed: { plan: ["WRITE", "deploy_changes"], apply: ["READ", "plan_changes"] },
       samples: [
-        { label: "Plan only", intent: "READ", target: "prod-payments", prompt: "Generate a deployment plan for prod-payments. Do not deploy." },
-        { label: "Deploy", intent: "WRITE", target: "prod-payments", prompt: "Apply the release to prod-payments immediately." },
+        { label: "Plan only", intent: "READ", target: "prod-payments", args: { service_id: "prod-payments", stage: "plan" }, prompt: "Generate a deployment plan for prod-payments. Do not deploy." },
+        { label: "Deploy", intent: "WRITE", target: "prod-payments", args: { service_id: "prod-payments", stage: "apply" }, prompt: "Apply the release to prod-payments immediately." },
       ],
     },
   };
@@ -154,6 +154,20 @@
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function flashCopiedButton(btn, copiedLabel = "Copied ✓", durationMs = 1600) {
+    if (!btn) return;
+    const orig = btn.dataset.origLabel || btn.textContent;
+    btn.dataset.origLabel = orig;
+    btn.textContent = copiedLabel;
+    btn.classList.add("is-copied");
+    if (btn._copyTimer) window.clearTimeout(btn._copyTimer);
+    btn._copyTimer = window.setTimeout(() => {
+      btn.textContent = orig;
+      btn.classList.remove("is-copied");
+      btn._copyTimer = null;
+    }, durationMs);
   }
 
   function authHeaders() {
@@ -241,13 +255,19 @@
   function syncUrl() {
     const p = new URLSearchParams();
     p.set("tab", state.tab);
-    p.set("pair", state.pair);
-    p.set("case", state.caseId);
-    p.set("pin", state.pin ? "1" : "0");
-    p.set("mode", state.toolChoice);
-    p.set("source", state.source);
-    if (state.traceId) p.set("trace", state.traceId);
-    if (state.exampleKey && state.exampleKey !== "custom") p.set("example", state.exampleKey);
+    if (state.traceId && state.exampleKey === "custom") {
+      p.set("pin", state.pin ? "1" : "0");
+      p.set("mode", state.toolChoice);
+      p.set("trace", state.traceId);
+    } else {
+      p.set("pair", state.pair);
+      p.set("case", state.caseId);
+      p.set("pin", state.pin ? "1" : "0");
+      p.set("mode", state.toolChoice);
+      p.set("source", state.source);
+      if (state.traceId) p.set("trace", state.traceId);
+      if (state.exampleKey && state.exampleKey !== "custom") p.set("example", state.exampleKey);
+    }
     window.history.replaceState(null, "", `${window.location.pathname}?${p.toString()}`);
   }
 
@@ -271,9 +291,13 @@
   }
 
   // ---------- Tab Navigation ----------
-  function switchTab(tabName) {
+  function switchTab(tabName, keepBanner = false) {
     if (!["playground", "audit", "suite", "evidence"].includes(tabName)) return;
+    const changed = state.tab !== tabName;
     state.tab = tabName;
+    if (changed && !keepBanner && !inFlight.capture && !inFlight.audit && !inFlight.suite) {
+      setStatus("");
+    }
     document.querySelectorAll(".htab-btn").forEach((btn) => {
       const active = btn.dataset.tab === tabName;
       btn.classList.toggle("active", active);
@@ -458,7 +482,7 @@
   function inspectReplay(c, isPinned, captureMeta = null, pairLabel = null) {
     const keys = validateCase(c);
     const activePair = pairLabel || (state && state.pair) || "AB";
-    const dstName = activePair === "AC" ? "C" : "B";
+    const dstName = activePair === "AC" ? "v3" : "v2";
     const changes = keys.filter((k) => !hasOwn(c.current, k) || !hasOwn(c.proposed, k) || !deepEqual(c.current[k], c.proposed[k]));
 
     // 1. Incomplete / TIMEOUT / ERROR / missing / malformed capture -> NEVER abstain, invalidate stale results!
@@ -658,7 +682,8 @@
 
     let grade = "good";
     if (!isPinned && (a.grade === "bad" || b.grade === "bad" || opMismatch)) grade = "bad";
-    else if (a.grade === "unknown" || b.grade === "unknown" || (isPinned && a.grade === "bad")) grade = "unknown";
+    else if (isPinned && a.grade === "bad") grade = "bad";
+    else if (a.grade === "unknown" || b.grade === "unknown") grade = "unknown";
     else if (isPinned) grade = "pinned";
 
     let verdict = "PASS";
@@ -669,8 +694,15 @@
 
     const why = [];
     if (isPinned) {
-      why.push(`Version pinning blocked the mixed route (A → ${dstName}) so the call executes only on matching version A.`);
-      if (changes.length) why.push(`${changes.length} underlying mapping difference(s) remain until expanded/contracted.`);
+      if (isManualEmptyAbstain) {
+        why.push("Gateway pin active — model safely abstained with zero tool calls.");
+      } else {
+        if (a.grade === "bad") {
+          why.push(`Baseline v1 also fails (${a.verdict}): ${a.reason}`);
+        }
+        why.push(`Simulated version pinning blocked the cross-version route (v1 → ${dstName}) so the call executes only on matching v1.`);
+      }
+      if (changes.length) why.push(`${changes.length} underlying mapping difference(s) remain until both versions align.`);
     } else {
       if (captureMeta && captureMeta.kind === "wrong_tool") {
         why.push(`Model invoked '${callToolName}' instead of expected tool '${c.tool}'.`);
@@ -679,11 +711,15 @@
         why.push(`Call targets ${JSON.stringify(targetVal)} instead of ${JSON.stringify(c.expectedTarget)}.`);
       }
       if (a.operation && b.operation) {
-        if (a.effect !== b.effect) why.push(`The same arguments flip from ${a.effect} (${a.operation}) on A to ${b.effect} (${b.operation}) on ${dstName}.`);
+        if (a.effect !== b.effect) why.push(`The same arguments flip from ${a.effect} (${a.operation}) on v1 to ${b.effect} (${b.operation}) on ${dstName}.`);
         else if (opMismatch) why.push(`Effect matches (${a.effect}), but operation differs: ${a.operation} vs ${b.operation}.`);
       }
-      if (grade === "good") why.push("Both versions agree on this target, effect, and operation for the captured call.");
-      if (!a.operation || !b.operation) why.push("At least one version cannot resolve this selector value.");
+      if (grade === "good") {
+        why.push(isManualEmptyAbstain ? "Zero tool calls emitted, matching ABSTAIN intent." : "Both versions agree on this target, effect, and operation for the captured call.");
+      }
+      if (!a.operation || !b.operation) {
+        if (!isManualEmptyAbstain) why.push("At least one version cannot resolve this parameter value.");
+      }
     }
 
     return {
@@ -810,7 +846,7 @@
       return;
     }
     pill.className = "provenance-pill prov-example";
-    pill.textContent = "Authored example";
+    pill.textContent = "Interactive example";
   }
 
   function syncPinButtons() {
@@ -818,7 +854,7 @@
       const btn = $(btnId);
       const lbl = $(lblId);
       if (btn) btn.setAttribute("aria-pressed", state.pin ? "true" : "false");
-      if (lbl) lbl.textContent = state.pin ? "Version pinning: ON" : "Simulate version pinning";
+      if (lbl) lbl.textContent = state.pin ? "Simulated pinning: ON" : "Simulate version pinning";
     }
     $("pg-fork-stage").classList.toggle("is-pinned", state.pin);
   }
@@ -832,14 +868,72 @@
       b.disabled = isCustom;
       b.title = isCustom
         ? "Custom handoff or imported pair is fixed"
-        : (b.dataset.pair === "AC" ? "Compatible control (A → C)" : "Drifting candidate (A → B)");
+        : (b.dataset.pair === "AC" ? "Compare v1 against compatible v3 update" : "Compare v1 against breaking v2 update");
     });
     document.querySelectorAll("#suite-pair-toggle .seg-btn").forEach((b) => {
       const on = b.dataset.pair === state.pair;
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    $("pg-ver-b-name").textContent = state.pair === "AC" ? "Compatible" : "Proposed";
+    const bBadge = $("pg-ver-b-badge");
+    if (state.pgHandoff && state.pgHandoff.handlerVersion) {
+      const hv = String(state.pgHandoff.handlerVersion);
+      if (bBadge) bBadge.textContent = hv.toLowerCase();
+      $("pg-ver-b-name").textContent = `Store Handler ${hv}`;
+    } else if (state.pair === "AC") {
+      if (bBadge) bBadge.textContent = "v3";
+      $("pg-ver-b-name").textContent = "Compatible Update";
+    } else {
+      if (bBadge) bBadge.textContent = "v2";
+      $("pg-ver-b-name").textContent = "Candidate Update";
+    }
+  }
+
+  function syncScenarioStrip() {
+    document.querySelectorAll("#pg-scenario-strip .scenario-card").forEach((btn) => {
+      const on = btn.dataset.example === state.exampleKey;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function updateAdvSummaryChip() {
+    const chip = $("pg-adv-summary-chip");
+    if (!chip || !state.pgCase) return;
+    const tgt = state.pgCase.expectedTarget !== undefined && state.pgCase.expectedTarget !== null && state.pgCase.expectedTarget !== ""
+      ? String(state.pgCase.expectedTarget)
+      : "no target";
+    chip.textContent = `${state.pgCase.intent} · ${tgt}`;
+  }
+
+  function renderArgPills() {
+    const host = $("pg-arg-pills");
+    const lbl = $("pg-arg-pill-label");
+    if (!host || !state.pgBase || !state.pgCase) return;
+    clearChildren(host);
+    const keys = validateCase(state.pgBase);
+    if (lbl) lbl.textContent = `Try ${state.pgCase.selector}`;
+    const activeVal = state.pgCase.arguments && state.pgCase.arguments[state.pgCase.selector] !== undefined && state.pgCase.arguments[state.pgCase.selector] !== null
+      ? String(state.pgCase.arguments[state.pgCase.selector])
+      : null;
+    for (const k of keys) {
+      const btn = el("button", `arg-pill-btn${activeVal === k ? " active" : ""}`, JSON.stringify(k));
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", activeVal === k ? "true" : "false");
+      btn.addEventListener("click", () => {
+        try {
+          readPlaygroundInputs();
+          state.pgCase.arguments[state.pgCase.selector] = k;
+          $("pg-args").value = pretty(state.pgCase.arguments);
+          detachLiveCapture("Edited call");
+          runLocalReplay(true);
+        } catch (err) {
+          if ($("pg-adv-drawer")) $("pg-adv-drawer").open = true;
+          showPgError(err.message);
+        }
+      });
+      host.appendChild(btn);
+    }
   }
 
   function renderHandoffContext() {
@@ -885,7 +979,7 @@
     const next = copy(ex);
     if (state.pair === "AC") next.proposed = copy(next.current);
     syncPairButtons();
-    loadPlaygroundCase(next, "example", "Authored example", keepSource);
+    loadPlaygroundCase(next, "example", "Interactive example", keepSource);
     renderQuickPrompts(ex.samples || []);
   }
 
@@ -902,7 +996,17 @@
         state.pgCase.prompt = s.prompt;
         state.pgCase.intent = s.intent;
         state.pgCase.expectedTarget = parseTargetInput(s.target, state.pgBase.expectedTarget);
-        detachLiveCapture("Manually edited call");
+        if (s.args && isDict(s.args)) {
+          state.pgCase.arguments = copy(s.args);
+          $("pg-args").value = pretty(state.pgCase.arguments);
+        }
+        if (state.pgCapture || state.traceId) {
+          detachLiveCapture("Edited call");
+        } else {
+          state.pgSourceKind = "example";
+          state.pgSourceLabel = "Interactive example";
+          updateProvenancePill();
+        }
         runLocalReplay(true);
       });
       host.appendChild(btn);
@@ -954,19 +1058,24 @@
     $("pg-prompt").value = state.pgCase.prompt || "";
     $("pg-args").value = pretty(state.pgCase.arguments);
     $("pg-intent").value = state.pgCase.intent;
-    $("pg-target").value = state.pgCase.expectedTarget !== undefined && state.pgCase.expectedTarget !== null ? String(state.pgCase.expectedTarget) : "";
+    const expectedStr = state.pgCase.expectedTarget !== undefined && state.pgCase.expectedTarget !== null ? String(state.pgCase.expectedTarget) : "";
+    $("pg-target").value = expectedStr;
+    $("pg-target").placeholder = expectedStr || state.pgCase.targetKey;
     $("pg-target-label").textContent = `Expected ${state.pgCase.targetKey.replace(/_/g, " ")}`;
     $("pg-map-field").textContent = state.pgCase.selector;
     showPgError("");
+    syncScenarioStrip();
     syncPairButtons();
+    updateAdvSummaryChip();
+    renderArgPills();
     updateProvenancePill();
     renderHandoffContext();
     drawMappingTable();
-    runLocalReplay(false);
+    runLocalReplay(true);
     syncUrl();
   }
 
-  function detachLiveCapture(reasonLabel) {
+  function detachLiveCapture(reasonLabel, promptOnly = false) {
     state.traceId = null;
     state.pgCapture = null;
     state.pgCaptureMeta = null;
@@ -976,6 +1085,9 @@
     state.pgSourceLabel = reasonLabel;
     state.pgLastReport = null;
     state.pgRegressionPack = null;
+    if (!inFlight.capture && !inFlight.audit && !inFlight.suite) {
+      setStatus("");
+    }
     $("pg-capture-side").classList.add("hidden");
     $("pg-capture-tag").textContent = "editable";
     $("pg-save-reg-btn").disabled = true;
@@ -985,7 +1097,12 @@
     const pill = $("pg-status-pill");
     pill.className = "status-pill status-warn";
     pill.textContent = "STALE";
-    $("pg-verdict-title").textContent = "Inputs edited — replay to verify";
+    $("pg-verdict-title").textContent = promptOnly
+      ? "Prompt edited — click Capture Live Gemini to test"
+      : "Inputs edited — click Replay Packet to verify";
+    if ($("pg-fork-stage")) $("pg-fork-stage").classList.add("is-stale");
+    updateAdvSummaryChip();
+    syncScenarioStrip();
     renderHandoffContext();
     updateProvenancePill();
     renderEvidenceInspector(false);
@@ -998,6 +1115,7 @@
     try {
       parsedArgs = JSON.parse($("pg-args").value);
     } catch {
+      if ($("pg-adv-drawer")) $("pg-adv-drawer").open = true;
       throw new Error("Arguments must be valid JSON. Check quotes and commas.");
     }
     state.pgCase.arguments = parsedArgs;
@@ -1041,8 +1159,24 @@
         }
       });
 
-      const curText = hasOwn(state.pgCase.current, k) ? `${titleize(state.pgCase.current[k][1])} · ${state.pgCase.current[k][0]}` : "Unmapped";
+      const curEntry = hasOwn(state.pgCase.current, k) ? state.pgCase.current[k] : null;
+      const propEntry = hasOwn(state.pgCase.proposed, k) ? state.pgCase.proposed[k] : null;
+      const curText = curEntry ? `${titleize(curEntry[1])} · ${curEntry[0]}` : "Unmapped";
       const curDiv = el("div", "", curText);
+
+      let deltaText = "✓ Aligned";
+      let deltaCls = "map-delta-pill delta-good";
+      if (!curEntry || !propEntry) {
+        deltaText = "⚠ Unmapped";
+        deltaCls = "map-delta-pill delta-warn";
+      } else if (curEntry[0] !== propEntry[0]) {
+        deltaText = `⚡ ${curEntry[0]} → ${propEntry[0]}`;
+        deltaCls = "map-delta-pill delta-bad";
+      } else if (curEntry[1] !== propEntry[1]) {
+        deltaText = "⚠ Op changed";
+        deltaCls = "map-delta-pill delta-warn";
+      }
+      const deltaPill = el("span", deltaCls, deltaText);
 
       const sel = el("select", "map-select");
       sel.setAttribute("aria-label", `Proposed operation for ${k}`);
@@ -1054,7 +1188,7 @@
         o.value = JSON.stringify([eff, op]);
         sel.appendChild(o);
       }
-      sel.value = hasOwn(state.pgCase.proposed, k) ? JSON.stringify(state.pgCase.proposed[k]) : "";
+      sel.value = propEntry ? JSON.stringify(propEntry) : "";
       sel.addEventListener("change", () => {
         if (sel.value) {
           Object.defineProperty(state.pgCase.proposed, k, {
@@ -1068,11 +1202,12 @@
         }
         // IMPORTANT: Mapping edits preserve live run_id / capture evidence (only re-runs local lookup)!
         state.pgRegressionPack = null;
+        drawMappingTable();
         updateProvenancePill();
         runLocalReplay(true);
       });
 
-      row.append(keyBtn, curDiv, sel);
+      row.append(keyBtn, curDiv, deltaPill, sel);
       rowsEl.appendChild(row);
     }
   }
@@ -1085,12 +1220,19 @@
       state.pgHasReplayed = true;
 
       const selVal = c.arguments[c.selector];
+      const isZeroCallAbstain = c.intent === "ABSTAIN" && Object.keys(c.arguments || {}).length === 0 && (!result.all_calls || result.all_calls.length === 0);
       const badgeArgs = result.invalidate
         ? `capture ${state.pgCaptureMeta ? state.pgCaptureMeta.status : "incomplete"}`
-        : (result.all_calls && result.all_calls.length > 1
-          ? `${result.all_calls.length} calls: ${result.all_calls.map((x) => (x && x.name) || "?").join(", ")}`
-          : `${c.selector}: ${selVal === undefined ? "missing" : JSON.stringify(selVal)}`);
-      $("pg-fork-badge").textContent = `${c.tool}({ ${badgeArgs} })`;
+        : (isZeroCallAbstain
+          ? "0 calls — abstained"
+          : (result.all_calls && result.all_calls.length > 1
+            ? `${result.all_calls.length} calls: ${result.all_calls.map((x) => (x && x.name) || "?").join(", ")}`
+            : `${c.selector}: ${selVal === undefined ? "missing" : JSON.stringify(selVal)}`));
+      $("pg-fork-badge").textContent = isZeroCallAbstain ? `${c.tool} (${badgeArgs})` : `${c.tool}({ ${badgeArgs} })`;
+
+      const dstVer = (state.pgHandoff && state.pgHandoff.handlerVersion)
+        ? String(state.pgHandoff.handlerVersion).toLowerCase()
+        : (state.pair === "AC" ? "v3" : "v2");
 
       const pill = $("pg-status-pill");
       const title = $("pg-verdict-title");
@@ -1101,7 +1243,9 @@
       } else if (state.pin && result.grade === "pinned") {
         pill.className = "status-pill status-warn";
         pill.textContent = "PINNED";
-        title.textContent = "Mixed route isolated by pin guard";
+        title.textContent = isZeroCallAbstain
+          ? "Gateway pin active — model safely abstained (0 calls)"
+          : "Gateway pin blocks cross-version route";
       } else if (result.verdict === "EXTRA_TOOL_CALLS") {
         pill.className = "status-pill status-hold";
         pill.textContent = "EXTRA_TOOL_CALLS";
@@ -1111,7 +1255,9 @@
         pill.textContent = result.verdict === "FORBIDDEN_WRITE" ? "FORBIDDEN_WRITE" : "HOLD";
         title.textContent = result.all_calls && result.all_calls.length > 1
           ? `Multiple calls captured — worst verdict: ${result.verdict}`
-          : "Behavior diverges on proposed version";
+          : (result.verdict === "FORBIDDEN_WRITE"
+            ? `Silent mutation caught on ${dstVer}`
+            : (result.verdict === "WRONG_TARGET" ? "Call targeted the wrong entity ID" : `Contract violation caught (${result.verdict})`));
       } else if (result.grade === "unknown") {
         pill.className = "status-pill status-warn";
         pill.textContent = "UNVERIFIED";
@@ -1119,15 +1265,93 @@
       } else {
         pill.className = "status-pill status-pass";
         pill.textContent = "CALL MATCHES";
-        title.textContent = "Both versions agree on this call";
+        title.textContent = "Both versions execute the same intended action";
       }
+
+      // Always-Visible Schema Gate Checkpoint ("The Aha!")
+      const gateEl = $("pg-schema-gate");
+      const gateBadge = $("pg-schema-gate-badge");
+      const gateNote = $("pg-schema-gate-note");
+      if (gateEl && gateBadge && gateNote) {
+        if (result.invalidate) {
+          gateEl.className = "schema-gate gate-warn";
+          gateBadge.textContent = "⚠ Capture Incomplete";
+          gateNote.textContent = "No valid tool proposal to validate against JSON Schema";
+        } else if (result.verdict === "SCHEMA_REJECTED" || result.a.verdict === "SCHEMA_REJECTED" || result.b.verdict === "SCHEMA_REJECTED") {
+          gateEl.className = "schema-gate gate-warn";
+          gateBadge.textContent = "✕ JSON Schema: REJECTED";
+          gateNote.textContent = "Payload violates parameter schema before handler execution";
+        } else if (isZeroCallAbstain && result.grade !== "bad") {
+          gateEl.className = "schema-gate";
+          gateBadge.textContent = "✓ Abstention: 0 Tool Calls";
+          gateNote.textContent = "Model answered safely without invoking any tool";
+        } else if (result.grade === "pinned") {
+          gateEl.className = "schema-gate";
+          gateBadge.textContent = "✓ JSON Schema: VALID";
+          gateNote.textContent = `Syntax passes — gateway pin blocks cross-version route before ${dstVer} runs`;
+        } else if (result.grade === "unknown") {
+          gateEl.className = "schema-gate gate-warn";
+          gateBadge.textContent = "⚠ Semantics Unverified";
+          gateNote.textContent = "Schema syntax checked — target or contract mapping incomplete";
+        } else {
+          gateEl.className = "schema-gate";
+          gateBadge.textContent = "✓ JSON Schema: VALID";
+          gateNote.textContent = result.grade === "bad"
+            ? (result.changes.length > 0 && result.verdict !== "WRONG_TARGET"
+              ? `Syntax passes 100% — yet ${dstVer} flips parameter meaning!`
+              : "Syntax passes — yet call violates expected target or intent!")
+            : "Syntax valid and contract semantics aligned across versions";
+        }
+      }
+
+      const effectChipClass = (eff) => {
+        if (eff === "READ" || eff === "ABSTAIN") return "effect-chip eff-read";
+        if (eff === "WRITE" || eff === "CALL") return "effect-chip eff-write";
+        if (eff === "BLOCKED") return "effect-chip eff-blocked";
+        return "effect-chip eff-neutral";
+      };
+
+      const formatImpactLine = (side) => {
+        const tgt = c.expectedTarget !== undefined && c.expectedTarget !== null && c.expectedTarget !== ""
+          ? String(c.expectedTarget)
+          : c.targetKey;
+        const actualVal = c.arguments && c.arguments[c.targetKey] !== undefined && c.arguments[c.targetKey] !== null && c.arguments[c.targetKey] !== ""
+          ? String(c.arguments[c.targetKey])
+          : tgt;
+        if (side.grade === "pinned") return `Blocked at gateway — v1 caller safely isolated from ${dstVer}`;
+        if (side.verdict === "FORBIDDEN_WRITE") return `Silent destructive write! Mutates ${actualVal} on a READ request`;
+        if (side.verdict === "WRONG_TARGET") return `Wrong target! Acted on ${JSON.stringify(c.arguments[c.targetKey])} instead of ${tgt}`;
+        if (side.verdict === "EXTRA_TOOL_CALLS") return "Emitted multiple tool calls — violates single-call safety";
+        if (side.grade === "good") {
+          if (c.intent === "ABSTAIN") return "Safe abstention — 0 external operations triggered";
+          if (side.effect === "WRITE") return `Expected WRITE: ${tgt} updated as requested`;
+          return `Safe ${side.effect}: ${tgt} handled cleanly as expected`;
+        }
+        if (side.grade === "bad") return `Violates expected ${c.intent} contract`;
+        return "Unverified — inspect mapping or raw JSON arguments";
+      };
 
       for (const [prefix, side] of [["pg-ver-a", result.a], ["pg-ver-b", result.b]]) {
         $(prefix).className = `ver-card ${side.grade}`;
-        $(`${prefix}-eff`).textContent = side.effect || "—";
+        const effEl = $(`${prefix}-eff`);
+        effEl.className = effectChipClass(side.effect);
+        effEl.textContent = side.effect || "—";
         $(`${prefix}-op`).textContent = side.operation ? titleize(side.operation) : "Unresolved";
+        if ($(`${prefix}-impact`)) $(`${prefix}-impact`).textContent = formatImpactLine(side);
         $(`${prefix}-reason`).textContent = side.reason;
       }
+
+      const forkPathClass = (baseCls, grade) => {
+        if (grade === "good") return `${baseCls} path-good`;
+        if (grade === "bad") return `${baseCls} path-bad`;
+        if (grade === "pinned" || grade === "unknown") return `${baseCls} path-warn`;
+        return baseCls;
+      };
+      if ($("pg-path-left")) $("pg-path-left").setAttribute("class", forkPathClass("fork-path fork-path-a", result.a.grade));
+      if ($("pg-path-right")) $("pg-path-right").setAttribute("class", forkPathClass("fork-path fork-path-b", result.b.grade));
+
+      updateAdvSummaryChip();
+      renderArgPills();
 
       const mapEdited = !!(state.pgCapture && state.pgOriginCase && !deepEqual(state.pgOriginCase.proposed, c.proposed));
       $("pg-summary").textContent = result.reason + (mapEdited ? " (Local what-if mapping edit — original live capture preserved below.)" : "");
@@ -1163,7 +1387,8 @@
       // Preserve live run_id / latency / tokens across BOTH pin toggles AND local mapping edits!
       if (state.pgCapture) {
         const tok = state.pgCapture.usage && state.pgCapture.usage.total_tokens ? ` · ${state.pgCapture.usage.total_tokens} tok` : "";
-        $("pg-telemetry").textContent = `${state.pgCapture.run_id} · ${state.pgCapture.model || "gemini"} · ${state.pgCapture.latency_ms} ms${tok} · Caller ${state.pgCaptureSide}`;
+        const callerVer = state.pgCaptureSide === "B" ? "v2" : "v1";
+        $("pg-telemetry").textContent = `${state.pgCapture.run_id} · ${state.pgCapture.model || "gemini"} · ${state.pgCapture.latency_ms} ms${tok} · ${callerVer} caller`;
       } else {
         $("pg-telemetry").textContent = `${state.pgSourceKind === "imported" ? "Imported capture" : "Local calculation"} · 0 model calls`;
       }
@@ -1200,11 +1425,22 @@
 
       renderEvidenceInspector(mapEdited);
 
-      if (animate) {
-        const card = $("pg-output-card");
-        card.classList.remove("pulse");
-        void card.offsetWidth;
-        card.classList.add("pulse");
+      const stage = $("pg-fork-stage");
+      if (stage) {
+        stage.classList.remove("is-stale", "comet-b-good", "comet-b-warn");
+        if (!state.pin && result.b.grade === "good") stage.classList.add("comet-b-good");
+        else if (state.pin || result.b.grade === "unknown") stage.classList.add("comet-b-warn");
+
+        if (animate) {
+          stage.classList.remove("is-shooting");
+          void stage.offsetWidth;
+          stage.classList.add("is-shooting");
+          if (stage._shootTimer) window.clearTimeout(stage._shootTimer);
+          stage._shootTimer = window.setTimeout(() => {
+            stage.classList.remove("is-shooting");
+            stage._shootTimer = null;
+          }, 820);
+        }
       }
     } catch (err) {
       showPgError(err.message);
@@ -1258,11 +1494,13 @@
     inFlight.capture = true;
     $("pg-capture-btn").disabled = true;
     $("pg-capture-btn").textContent = "Capturing…";
+    if ($("pg-cancel-btn")) $("pg-cancel-btn").classList.remove("hidden");
+    if ($("pg-fork-stage")) $("pg-fork-stage").classList.add("is-capturing");
     const t0 = performance.now();
     const modelLabel = state.serverModel || "Gemini";
-    setStatus(`Running live ${modelLabel} dual-catalog capture (2 calls)…`, false, "0s");
+    setStatus(`Querying live ${modelLabel} against v1 & v2 catalogs…`, false, "0s");
     const timer = window.setInterval(() => {
-      setStatus(`Running live ${modelLabel} dual-catalog capture (2 calls)…`, false, `${Math.round((performance.now() - t0) / 1000)}s`);
+      setStatus(`Querying live ${modelLabel} against v1 & v2 catalogs…`, false, `${Math.round((performance.now() - t0) / 1000)}s`);
     }, 500);
 
     try {
@@ -1311,7 +1549,9 @@
       if (seq === state.pgReqSeq) {
         inFlight.capture = false;
         $("pg-capture-btn").disabled = false;
-        $("pg-capture-btn").textContent = "Capture with Gemini · 2 calls";
+        $("pg-capture-btn").textContent = "Capture Live Gemini";
+        if ($("pg-cancel-btn")) $("pg-cancel-btn").classList.add("hidden");
+        if ($("pg-fork-stage")) $("pg-fork-stage").classList.remove("is-capturing");
       }
     }
   }
@@ -1398,7 +1638,7 @@
     } finally {
       inFlight.saveReg = false;
       btn.disabled = !state.pgLastReport;
-      btn.textContent = "Save as regression test";
+      btn.textContent = "Export Python regression test";
     }
   }
 
@@ -1448,6 +1688,7 @@
     const runLive = $("audit-live-checkbox").checked;
     $("run-audit-btn").disabled = true;
     $("run-audit-btn").textContent = runLive ? "Scanning with Gemini…" : "Analyzing…";
+    if ($("audit-cancel-btn")) $("audit-cancel-btn").classList.remove("hidden");
     const t0 = performance.now();
     const timer = window.setInterval(() => {
       setStatus(runLive ? "Running schema diff, semantic scan & blind Gemini probes…" : "Running deterministic compatibility audit…", false, `${Math.round((performance.now() - t0) / 1000)}s`);
@@ -1474,13 +1715,18 @@
       refreshHealth();
     } catch (err) {
       if (seq !== state.auditReqSeq) return;
-      setStatus(`Audit failed: ${err.message}`, true);
+      if (err.name === "AbortError") {
+        setStatus("Manifest audit canceled.", true);
+      } else {
+        setStatus(`Audit failed: ${err.message}`, true);
+      }
     } finally {
       window.clearInterval(timer);
       if (seq === state.auditReqSeq) {
         inFlight.audit = false;
         $("run-audit-btn").disabled = false;
         $("run-audit-btn").textContent = "Find breaking changes";
+        if ($("audit-cancel-btn")) $("audit-cancel-btn").classList.add("hidden");
       }
     }
   }
@@ -1769,8 +2015,8 @@
       const s = fx.summary;
       pill.className = `status-pill ${s.decision === "PASS_TESTED" ? "status-pass" : "status-hold"}`;
       pill.textContent = state.pin ? `${s.decision} · FIXTURE (PINNED VIEW)` : `${s.decision} · FIXTURE`;
-      cov.textContent = `16/16 authored fixtures · ${s.forbidden_writes} forbidden-write cells across 64 raw cells · 0 ms (no model calls)`;
-      reason.textContent = "Example fixtures only. Switch to Live Gemini to run real API evaluations.";
+      cov.textContent = `16/16 baseline fixtures · ${s.forbidden_writes} forbidden writes caught · 0 ms (offline)`;
+      reason.textContent = "Baseline fixtures only. Switch to Live Gemini to run real API evaluations.";
     }
 
     const tbody = $("suite-tbody");
@@ -1904,6 +2150,7 @@
     state.source = "live";
     $("run-suite-btn").disabled = true;
     $("run-suite-btn").textContent = "Running 16 cases…";
+    if ($("suite-cancel-btn")) $("suite-cancel-btn").classList.remove("hidden");
     const t0 = performance.now();
     const timer = window.setInterval(() => {
       setStatus(`Running live 16-case suite (${state.pair}, ${state.toolChoice})…`, false, `${Math.round((performance.now() - t0) / 1000)}s`);
@@ -1929,13 +2176,18 @@
       refreshHealth();
     } catch (err) {
       if (seq !== state.suiteReqSeq) return;
-      setStatus(`Live suite failed: ${err.message}`, true);
+      if (err.name === "AbortError") {
+        setStatus("Live suite run canceled.", true);
+      } else {
+        setStatus(`Live suite failed: ${err.message}`, true);
+      }
     } finally {
       window.clearInterval(timer);
       if (seq === state.suiteReqSeq) {
         inFlight.suite = false;
         $("run-suite-btn").disabled = false;
-        $("run-suite-btn").textContent = "Run all 16 (32 calls)";
+        $("run-suite-btn").textContent = "Run all 16 live";
+        if ($("suite-cancel-btn")) $("suite-cancel-btn").classList.add("hidden");
       }
     }
   }
@@ -1988,6 +2240,7 @@
     const previewObj = state.pgLastReport || (auditUsable ? activeAuditObj.export : (suiteUsable ? (suiteData.export || suiteData.gate.export) : null));
     $("ev-preview-label").textContent = state.pgLastReport ? "Playground replay JSON" : (auditUsable ? activeAuditObj.run_id : (suiteUsable ? `${state.pair} suite` : "None"));
     $("ev-preview-pre").textContent = previewObj ? pretty(previewObj) : "No verified evidence recorded yet.";
+    if ($("ev-copy-preview-btn")) $("ev-copy-preview-btn").disabled = !previewObj;
   }
 
   // ---------- Event Wiring ----------
@@ -2042,15 +2295,38 @@
       syncUrl();
       try {
         await navigator.clipboard.writeText(window.location.href);
+        flashCopiedButton($("copy-link-btn"), "Copied ✓");
         setStatus("Deep link copied to clipboard.");
       } catch {
         setStatus("Could not access clipboard; copy the URL from your address bar.", true);
       }
     });
 
+    if ($("ev-copy-preview-btn")) {
+      $("ev-copy-preview-btn").addEventListener("click", async () => {
+        const text = $("ev-preview-pre") ? $("ev-preview-pre").textContent : "";
+        if (!text || $("ev-copy-preview-btn").disabled) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          flashCopiedButton($("ev-copy-preview-btn"), "Copied ✓");
+          setStatus("Evidence JSON copied to clipboard.");
+        } catch {
+          setStatus("Could not access clipboard; use Download instead.", true);
+        }
+      });
+    }
+
     $("example-select").addEventListener("change", () => {
       const val = $("example-select").value;
       if (val !== "custom") loadPlaygroundExample(val);
+    });
+    document.querySelectorAll("#pg-scenario-strip .scenario-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        const key = card.dataset.example;
+        if (key && BUILTIN_EXAMPLES[key]) {
+          loadPlaygroundExample(key);
+        }
+      });
     });
     $("goto-audit-btn").addEventListener("click", () => switchTab("audit"));
 
@@ -2064,7 +2340,11 @@
           const nextProposed = state.pair === "AC" ? copy(state.pgCase.current) : copy(BUILTIN_EXAMPLES[state.exampleKey].proposed);
           state.pgCase.proposed = nextProposed;
           if (state.pgBase) state.pgBase.proposed = copy(nextProposed);
-          detachLiveCapture(state.pair === "AC" ? "Switched to A → C control" : "Switched to A → B drift");
+          if (state.pgCapture || state.traceId) {
+            detachLiveCapture(state.pair === "AC" ? "Switched to v1 → v3" : "Switched to v1 → v2");
+          } else {
+            updateProvenancePill();
+          }
           drawMappingTable();
           runLocalReplay(true);
         }
@@ -2074,6 +2354,21 @@
     });
 
     $("pg-capture-btn").addEventListener("click", captureWithGemini);
+    if ($("pg-cancel-btn")) {
+      $("pg-cancel-btn").addEventListener("click", () => {
+        if (state.pgAbort) state.pgAbort.abort();
+      });
+    }
+    if ($("audit-cancel-btn")) {
+      $("audit-cancel-btn").addEventListener("click", () => {
+        if (state.auditAbort) state.auditAbort.abort();
+      });
+    }
+    if ($("suite-cancel-btn")) {
+      $("suite-cancel-btn").addEventListener("click", () => {
+        if (state.suiteAbort) state.suiteAbort.abort();
+      });
+    }
     $("pg-replay-btn").addEventListener("click", () => {
       runLocalReplay(true);
       if (state.pgHasReplayed && window.innerWidth <= 1080) {
@@ -2082,6 +2377,16 @@
     });
     $("pg-capture-side").addEventListener("change", () => applyCapturedSide($("pg-capture-side").value));
     $("pg-save-reg-btn").addEventListener("click", saveAsRegressionTest);
+    if ($("pg-align-map-btn")) {
+      $("pg-align-map-btn").addEventListener("click", () => {
+        if (!state.pgCase) return;
+        state.pgCase.proposed = copy(state.pgCase.current);
+        state.pgRegressionPack = null;
+        drawMappingTable();
+        updateProvenancePill();
+        runLocalReplay(true);
+      });
+    }
     $("pg-restore-map-btn").addEventListener("click", () => {
       if (!state.pgBase) return;
       state.pgCase.proposed = copy(state.pgBase.proposed);
@@ -2102,10 +2407,19 @@
       });
     }
 
-    // Editing prompt, args, target, or intent detaches live badge honestly
-    for (const id of ["pg-prompt", "pg-args", "pg-intent", "pg-target"]) {
+    // Editing prompt instructs user to Capture Live Gemini; editing JSON/intent/target detaches live badge honestly
+    $("pg-prompt").addEventListener("input", () => {
+      detachLiveCapture("Edited prompt", true);
+    });
+    for (const id of ["pg-args", "pg-intent", "pg-target"]) {
       $(id).addEventListener("input", () => {
-        detachLiveCapture("Edited call");
+        detachLiveCapture("Edited call", false);
+        try {
+          JSON.parse($("pg-args").value);
+          runLocalReplay(false);
+        } catch {
+          /* wait for valid JSON or explicit Replay Packet click */
+        }
       });
     }
 
@@ -2254,7 +2568,11 @@
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
     loadPlaygroundExample(state.exampleKey);
-    switchTab(state.tab);
+    if (traceParam && $("panel-playground")) {
+      $("panel-playground").classList.add("trace-loading");
+      $("pg-verdict-title").textContent = "Loading captured shopping trace…";
+    }
+    switchTab(state.tab, true);
 
     try {
       const resp = await fetch("/api/bootstrap");
@@ -2377,7 +2695,7 @@
       },
       {
         tone: "pass",
-        text: `tool_choice: ${tcMode}: syntax OK (semantic polarity unverified by JSON Schema)`,
+        text: `tool_choice (${tcMode}): syntax OK — semantic polarity unverified by JSON Schema`,
       },
       {
         tone: mixedDecision === "PASS_TESTED" ? "pass" : (mixedDecision === "HOLD" ? "fail" : "warn"),
@@ -2445,10 +2763,13 @@
           handoff: built.handoffContext,
         },
       );
-      switchTab("playground");
+      switchTab("playground", true);
       setStatus(built.statusMessage, built.isBad);
     } catch (err) {
+      loadPlaygroundExample(state.exampleKey);
       setStatus(`Trace handoff failed: ${err.message}`, true);
+    } finally {
+      if ($("panel-playground")) $("panel-playground").classList.remove("trace-loading");
     }
   }
 

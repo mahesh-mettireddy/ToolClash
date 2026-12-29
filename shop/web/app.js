@@ -1,6 +1,8 @@
-/* BazaarAI Synthetic Shopping Assistant — Strict CSP (zero inline scripts/styles/DOM sinks). */
+/* BazaarAI Interactive Shopping Assistant — Strict CSP (zero inline scripts/styles/DOM sinks). */
 (() => {
   "use strict";
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
 
   const state = {
     sessionId: null,
@@ -9,6 +11,7 @@
     cart: { items: [], item_count: 0, subtotal_inr: 0, subtotal_formatted: "₹0" },
     prevCartCount: 0,
     history: [],
+    pendingPrompt: "",
     lastTrace: null,
     lastReplay: null,
     toolclashUrl: "",
@@ -27,11 +30,93 @@
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   };
+  const svgEl = (tag, attrs = {}) => {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      n.setAttribute(k, String(v));
+    }
+    return n;
+  };
   const clear = (node) => {
     while (node.firstChild) node.removeChild(node.firstChild);
   };
   const fmtInr = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
   const isSafeHttpUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u.trim());
+
+  function createProductArtworkSvg(category, skuId = "") {
+    const cat = String(category || "").toLowerCase();
+    const sku = String(skuId || "").toUpperCase();
+    const svg = svgEl("svg", {
+      viewBox: "0 0 36 36",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "2.2",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      class: "art-svg",
+      "aria-hidden": "true",
+    });
+    if (cat === "audio") {
+      svg.append(
+        svgEl("path", { d: "M8 19v-2a10 10 0 0 1 20 0v2" }),
+        svgEl("rect", { x: "6", y: "18", width: "5", height: "9", rx: "2.5" }),
+        svgEl("rect", { x: "25", y: "18", width: "5", height: "9", rx: "2.5" }),
+      );
+    } else if (cat === "kitchen") {
+      svg.append(
+        svgEl("path", { d: "M9 14h14v9a6 6 0 0 1-6 6h-2a6 6 0 0 1-6-6v-9z" }),
+        svgEl("path", { d: "M23 16h3a3 3 0 0 1 0 6h-3" }),
+        svgEl("path", { d: "M13 9v2M18 8v3" }),
+      );
+    } else if (cat === "lighting") {
+      svg.append(
+        svgEl("path", { d: "M13 22a7 7 0 1 1 10 0c-1 1.2-1.5 2.4-1.5 4h-7c0-1.6-.5-2.8-1.5-4z" }),
+        svgEl("path", { d: "M15 29h6" }),
+      );
+    } else if (cat === "everyday") {
+      svg.append(
+        svgEl("rect", { x: "11", y: "9", width: "14", height: "20", rx: "3" }),
+        svgEl("path", { d: "M11 14h14M15 6h6" }),
+      );
+    } else if (sku === "SKU-103") {
+      svg.append(
+        svgEl("rect", { x: "7", y: "8", width: "9", height: "9", rx: "2" }),
+        svgEl("rect", { x: "20", y: "8", width: "9", height: "9", rx: "2" }),
+        svgEl("rect", { x: "7", y: "20", width: "9", height: "9", rx: "2" }),
+        svgEl("rect", { x: "20", y: "20", width: "9", height: "9", rx: "2" }),
+      );
+    } else {
+      svg.append(
+        svgEl("rect", { x: "6", y: "9", width: "24", height: "16", rx: "2.5" }),
+        svgEl("path", { d: "M4 28h28" }),
+      );
+    }
+    return svg;
+  }
+
+  function appendFormattedText(parent, rawText) {
+    const str = String(rawText || "");
+    const tokenRe = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+    let lastIdx = 0;
+    let match;
+    while ((match = tokenRe.exec(str)) !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(str.slice(lastIdx, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+        parent.appendChild(el("strong", "", tok.slice(2, -2)));
+      } else if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+        parent.appendChild(el("code", "inline-code", tok.slice(1, -1)));
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      lastIdx = tokenRe.lastIndex;
+    }
+    if (lastIdx < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(lastIdx)));
+    }
+  }
 
   function showAlert(message, kind = "bad") {
     const box = $("alert-box");
@@ -49,6 +134,8 @@
     state.busy = busy;
     $("chat-send-btn").disabled = busy;
     $("reset-btn").disabled = busy;
+    if ($("chat-cancel-btn")) $("chat-cancel-btn").classList.toggle("hidden", !(busy && state.pendingPrompt));
+    if ($("version-banner")) $("version-banner").classList.toggle("is-flowing", Boolean(busy && state.pendingPrompt));
     document.querySelectorAll(".qchip, .ver-btn, .product-card button, .cart-qty-controls button").forEach((b) => {
       b.disabled = busy;
     });
@@ -60,12 +147,13 @@
     const chip = $("cart-chip");
     const cartCard = document.querySelector(".cart-card");
     const cls = isBad ? "cart-pulse-bad" : "cart-pulse";
+    const durMs = isBad ? 650 : 320;
     for (const target of [chip, cartCard]) {
       if (!target) continue;
       target.classList.remove("cart-pulse", "cart-pulse-bad");
       void target.offsetWidth;
       target.classList.add(cls);
-      window.setTimeout(() => target.classList.remove(cls), 260);
+      window.setTimeout(() => target.classList.remove(cls), durMs);
     }
   }
 
@@ -89,7 +177,7 @@
     const oldTraceId = state.lastTrace ? state.lastTrace.run_id : null;
 
     state.sessionId = data.session_id || state.sessionId;
-    state.handlerVersion = data.handler_version || state.handlerVersion;
+    state.handlerVersion = data.handlerVersion || data.handler_version || state.handlerVersion;
     state.products = data.products || state.products;
     state.cart = data.cart || state.cart;
     state.history = data.history || [];
@@ -115,7 +203,8 @@
 
     const newCount = Number(state.cart && state.cart.item_count ? state.cart.item_count : 0);
     if (oldCount !== newCount && (state.history.length || state.lastTrace || oldCount > 0)) {
-      pulseCart(!!(state.lastTrace && state.lastTrace.unexpected_mutation));
+      const turnUnexpected = Boolean(data.turn && data.turn.unexpected_mutation);
+      pulseCart(turnUnexpected);
     }
     state.prevCartCount = newCount;
   }
@@ -129,35 +218,75 @@
     const banner = $("version-banner");
     const title = $("version-banner-title");
     const desc = $("version-banner-desc");
+    const pipePill = $("pipe-handler-pill");
     if (state.handlerVersion === "V1") {
-      banner.className = "version-banner";
+      banner.className = `version-banner${state.busy ? " is-flowing" : ""}`;
+      if (pipePill) pipePill.textContent = "4 · Handler V1 Baseline";
       title.textContent = "V1 · Baseline active";
-      desc.textContent = "Synthetic demo sandbox. Caller and handler share the baseline contract.";
+      desc.textContent = "Caller and store handler agree on every action_code.";
     } else if (state.handlerVersion === "V2") {
-      banner.className = "version-banner v2";
+      banner.className = `version-banner v2${state.busy ? " is-flowing" : ""}`;
+      if (pipePill) pipePill.textContent = "4 · Handler V2 Canary";
       const t = state.lastTrace;
+      const v2SilentDrop = Boolean(t && t.handler_version === "V2" && t.expected_effect === "WRITE" && t.observed_effect !== "WRITE");
       if (t && t.handler_version === "V2" && t.unexpected_mutation) {
-        title.textContent = "V2 · Drifted Canary (confirmed)";
-        desc.textContent = "Same JSON schema as V1 — observed handler flipped action_code='0' to add_to_cart!";
+        title.textContent = "V2 · Drift confirmed";
+        desc.textContent = "JSON Schema passed — yet V2 flipped action_code='0' into add_to_cart!";
+      } else if (v2SilentDrop) {
+        title.textContent = "V2 · Drift confirmed";
+        desc.textContent = "JSON Schema passed — yet V2 flipped action_code='1' into preview_price (dropped write)!";
       } else {
         title.textContent = "V2 · Canary handler active";
-        desc.textContent = "Same JSON schema as V1 (synthetic demo sandbox). Send a price-only prompt to test actual behavior.";
+        desc.textContent = "Same JSON schema as V1 — ask for a price check to watch how V2 handles the call.";
       }
     } else {
-      banner.className = "version-banner v3";
+      banner.className = `version-banner v3${state.busy ? " is-flowing" : ""}`;
+      if (pipePill) pipePill.textContent = "4 · Handler V3 Verified Fix";
       title.textContent = "V3 · Verified Fix active";
-      desc.textContent = "Restores '0' = READ & '1' = WRITE, adds explicit operation enum, and rejects conflicting fields.";
+      desc.textContent = "Restores '0' = READ, adds explicit operation enum, and rejects conflicting fields.";
     }
   }
 
   function renderProducts() {
     const grid = $("product-grid");
     clear(grid);
+    const cartMap = new Map();
+    for (const it of (state.cart && state.cart.items) || []) {
+      cartMap.set(it.sku_id, it.quantity);
+    }
+    const lastMutatedSku = state.lastTrace && state.lastTrace.unexpected_mutation
+      ? (state.lastTrace.target_value || "")
+      : "";
+
     for (const p of state.products) {
       const card = el("article", "product-card");
+      const catLower = String(p.category || "").toLowerCase();
+
+      const art = el("div", "product-art");
+      art.dataset.cat = catLower;
+      art.appendChild(createProductArtworkSvg(p.category, p.sku_id));
+
+      const badges = el("div", "art-badges");
+      badges.appendChild(el("span", "sku-tag", p.sku_id));
+      const qtyInCart = cartMap.get(p.sku_id) || 0;
+      if (qtyInCart > 0) {
+        const unwanted = lastMutatedSku === p.sku_id;
+        badges.appendChild(
+          el(
+            "span",
+            `in-cart-badge${unwanted ? " unwanted" : ""}`,
+            unwanted ? `Unwanted × ${qtyInCart}` : `In cart × ${qtyInCart}`,
+          ),
+        );
+      }
+      art.appendChild(badges);
+
       const top = el("div", "product-top");
-      top.append(el("span", "sku-tag", p.sku_id), el("span", "cat-tag", p.category));
-      card.append(top, el("h2", "product-name", p.name), el("p", "product-desc", p.description));
+      const catEl = el("span", "cat-tag", p.category);
+      catEl.dataset.cat = catLower;
+      top.appendChild(catEl);
+
+      card.append(art, top, el("h2", "product-name", p.name), el("p", "product-desc", p.description));
       const foot = el("div", "product-foot");
       foot.appendChild(el("span", "price", fmtInr(p.price_inr)));
       const addBtn = el("button", "btn btn-outline btn-sm", "+ Add");
@@ -177,7 +306,7 @@
     const host = $("cart-items");
     clear(host);
     if (!items.length) {
-      host.appendChild(el("p", "muted", "Cart is empty. Ask the assistant to quote a price or add an item."));
+      host.appendChild(el("p", "muted", "Your cart is empty. Try asking for a price check below — watch whether your cart stays untouched."));
       return;
     }
     for (const it of items) {
@@ -205,27 +334,61 @@
   function renderChat() {
     const log = $("chat-log");
     clear(log);
-    if (!state.history.length) {
-      log.appendChild(el("p", "muted", "Ask in English, Telugu, or Hindi. Caller always emits V1 proposals while the handler runs the selected version above."));
+    if (!state.history.length && !state.pendingPrompt) {
+      log.appendChild(el("p", "muted", "Ask for any item's price in English, Telugu, or Hindi — then compare how V1, V2, and V3 handle the exact same AI tool call."));
       return;
     }
     for (const h of state.history) {
       log.appendChild(el("div", "msg user", h.user));
-      const cls = h.unexpected_mutation ? "msg bot bad" : (h.observed_effect === "READ" ? "msg bot good" : "msg bot");
-      log.appendChild(el("div", cls, `[${h.handler_version} · ${h.observed_effect}] ${h.assistant}`));
+      const expEff = h.expected_effect || (state.lastTrace && state.lastTrace.run_id === h.run_id ? state.lastTrace.expected_effect : "");
+      const silentWriteDrop = expEff === "WRITE" && h.observed_effect !== "WRITE";
+      const isBadTurn = Boolean(h.unexpected_mutation || silentWriteDrop);
+      const isGoodTurn = !isBadTurn && (
+        (h.observed_effect === "READ" && expEff === "READ")
+        || (h.observed_effect === "WRITE" && expEff === "WRITE")
+        || (h.observed_effect === "ABSTAIN" && expEff === "ABSTAIN")
+      );
+      const cls = isBadTurn ? "msg bot bad" : (isGoodTurn ? "msg bot good" : "msg bot");
+      const botCard = el("div", cls);
+      const meta = el("div", "msg-meta");
+      meta.appendChild(el("span", "msg-badge", `${h.handler_version} · ${h.observed_effect}`));
+      if (h.latency_ms) {
+        meta.appendChild(el("span", "msg-latency", `${h.latency_ms} ms`));
+      }
+      const body = el("div", "msg-body");
+      appendFormattedText(body, h.assistant);
+      botCard.append(meta, body);
+      log.appendChild(botCard);
+    }
+    if (state.pendingPrompt) {
+      log.appendChild(el("div", "msg user", state.pendingPrompt));
+      const pendingBot = el("div", "msg bot");
+      const typing = el("div", "typing-row");
+      typing.append(
+        el("span", "typing-dot"),
+        el("span", "typing-dot"),
+        el("span", "typing-dot"),
+        el("span", "", `Gemini calling V1 schema → routing to ${state.handlerVersion} handler…`),
+      );
+      pendingBot.appendChild(typing);
+      log.appendChild(pendingBot);
     }
     log.scrollTop = log.scrollHeight;
   }
 
   function renderEvidence() {
     const t = state.lastTrace;
+    const silentWriteDrop = Boolean(t && t.expected_effect === "WRITE" && t.observed_effect !== "WRITE");
     $("analyze-btn").disabled = !t || state.busy;
+    $("analyze-btn").classList.toggle("attention", Boolean(t && (t.unexpected_mutation || silentWriteDrop)));
     $("replay-versions-btn").disabled = !t || state.busy || state.replayBusy;
     if (!t) {
-      showAlert("");
-      $("handoff-status").textContent = "Run a prompt to capture live tool-call evidence.";
-      clear($("evidence-meta"));
-      $("evidence-pre").textContent = "No tool execution recorded yet.";
+      if (!state.busy) {
+        showAlert("");
+        $("handoff-status").textContent = "Run a prompt to capture live tool-call evidence.";
+        clear($("evidence-meta"));
+        $("evidence-pre").textContent = "No tool execution recorded yet.";
+      }
       return;
     }
 
@@ -236,6 +399,11 @@
     if (t.unexpected_mutation) {
       showAlert(
         `UNEXPECTED CART MUTATION on ${t.handler_version}: expected ${t.expected_effect}, handler executed WRITE (${t.observed_operation}). Cart jumped ${beforeSub} → ${afterSub}!`,
+        "bad",
+      );
+    } else if (silentWriteDrop) {
+      showAlert(
+        `SILENT WRITE DROP on ${t.handler_version}: expected WRITE (add to cart), handler executed ${t.observed_effect} (${t.observed_operation || "read"}). Cart stayed at ${afterSub}!`,
         "bad",
       );
     } else if (t.observed_effect === "WRITE" && t.expected_effect === "WRITE") {
@@ -267,7 +435,10 @@
       showAlert("");
     }
 
-    $("handoff-status").textContent = `Captured ${t.run_id} (${t.latency_ms} ms). Ready to replay or analyze in ToolClash.`;
+    const callCount = Array.isArray(t.tool_calls) ? t.tool_calls.length : 0;
+    $("handoff-status").textContent = callCount === 0
+      ? `Captured ${t.run_id} (${t.latency_ms} ms · 0 tool calls, natural abstention). Ready to inspect in ToolClash.`
+      : `Captured ${t.run_id} (${t.latency_ms} ms). Ready to replay or analyze in ToolClash.`;
     const meta = $("evidence-meta");
     clear(meta);
     const kvs = [
@@ -326,8 +497,14 @@
         (Array.isArray(res.executions) && res.executions.some((ex) => ex && ex.cart_mutated)),
       );
       const mutated = didMutate ? `Yes (${res.cart_after ? res.cart_after.item_count : 1})` : "No (0)";
-      const isBad = !!(res.unexpected_mutation || (r.expected_effect === "READ" && didMutate));
-      const isGood = !isBad && res.ok !== false && (eff === "READ" || eff === "REJECTED_CONFLICT");
+      const writeDropped = r.expected_effect === "WRITE" && !didMutate;
+      const isBad = Boolean(res.unexpected_mutation || (r.expected_effect === "READ" && didMutate) || writeDropped);
+      const isGood = !isBad && res.ok !== false && (
+        (eff === "READ" && r.expected_effect === "READ")
+        || eff === "REJECTED_CONFLICT"
+        || (r.expected_effect === "WRITE" && didMutate)
+        || (eff === "ABSTAIN" && r.expected_effect === "ABSTAIN")
+      );
       if (isBad) tr.className = "row-bad";
       else if (isGood) tr.className = "row-good";
       tr.append(
@@ -436,9 +613,12 @@
   async function sendPrompt(message) {
     const msg = String(message || "").trim();
     if (!msg || state.busy) return;
+    state.pendingPrompt = msg;
     const { seq, signal } = startMutation();
+    $("chat-input").value = "";
     $("chat-send-btn").textContent = "Thinking…";
     $("handoff-status").textContent = `Calling Gemini against ${state.handlerVersion} handler…`;
+    renderChat();
     try {
       const data = await apiJson("/api/chat", {
         method: "POST",
@@ -446,15 +626,22 @@
         signal,
       });
       if (seq !== state.reqSeq) return;
-      $("chat-input").value = "";
+      state.pendingPrompt = "";
       state.lastReplay = null;
       applyState(data);
     } catch (err) {
-      if (seq !== state.reqSeq || err.name === "AbortError") return;
-      showAlert(`Error: ${err.message}`, "bad");
-      $("handoff-status").textContent = err.message;
+      if (seq !== state.reqSeq) return;
+      state.pendingPrompt = "";
+      renderChat();
+      if (err.name === "AbortError") {
+        $("handoff-status").textContent = "Request canceled.";
+      } else {
+        showAlert(`Error: ${err.message}`, "bad");
+        $("handoff-status").textContent = err.message;
+      }
     } finally {
       if (seq === state.reqSeq) {
+        state.pendingPrompt = "";
         $("chat-send-btn").textContent = "Send";
       }
       finishMutation(seq);
@@ -491,7 +678,7 @@
         state.replayBusy = false;
         state.replayAbort = null;
         btn.disabled = state.busy || !state.lastTrace;
-        btn.textContent = "Replay captured call on V1 · V2 · V3 (0 model calls)";
+        btn.textContent = "Compare on V1 · V2 · V3 (0 calls)";
       }
     }
   }
@@ -529,6 +716,11 @@
     $("reset-btn").addEventListener("click", resetDemo);
     $("analyze-btn").addEventListener("click", analyzeInToolClash);
     $("replay-versions-btn").addEventListener("click", replayAcrossVersions);
+    if ($("chat-cancel-btn")) {
+      $("chat-cancel-btn").addEventListener("click", () => {
+        if (state.activeAbort) state.activeAbort.abort();
+      });
+    }
     $("chat-form").addEventListener("submit", (e) => {
       e.preventDefault();
       sendPrompt($("chat-input").value);
@@ -538,6 +730,8 @@
       const data = await apiJson("/api/state");
       applyState(data);
     } catch (err) {
+      clear($("product-grid"));
+      $("product-grid").appendChild(el("p", "muted", "Store catalog unavailable — check server connection and refresh."));
       showAlert(`Could not load store state: ${err.message}`, "bad");
       $("handoff-status").textContent = `Could not load store state: ${err.message}`;
     }

@@ -52,17 +52,35 @@ def _validate_csp(name: str, html_text: str, js_text: str) -> None:
         raise ValueError(f"Security violation: dangerous DOM sink detected in {name}")
 
 
-def _validate_shop_csp() -> None:
+def _render_shop_html() -> tuple[Path | None, bytes | None, dict[str, str]]:
     if not SHOP_WEB_DIR.exists():
-        return
+        return None, None, {}
     html_path = SHOP_WEB_DIR / "index.html"
+    css_path = SHOP_WEB_DIR / "styles.css"
     js_path = SHOP_WEB_DIR / "app.js"
-    if html_path.exists() and js_path.exists():
-        _validate_csp(
-            "shop/web/index.html+app.js",
-            _read_lf_bytes(html_path).decode("utf-8"),
-            _read_lf_bytes(js_path).decode("utf-8"),
-        )
+    if not (html_path.exists() and css_path.exists() and js_path.exists()):
+        return None, None, {}
+    html_text = _read_lf_bytes(html_path).decode("utf-8")
+    css_bytes = _read_lf_bytes(css_path)
+    js_bytes = _read_lf_bytes(js_path)
+    _validate_csp("shop/web/index.html+app.js", html_text, js_bytes.decode("utf-8"))
+    css_hash = _sha8(css_bytes)
+    js_hash = _sha8(js_bytes)
+    stamped = re.sub(
+        r'href="/static/styles\.css(?:\?v=[0-9a-f]{8})?"',
+        f'href="/static/styles.css?v={css_hash}"',
+        html_text,
+    )
+    stamped = re.sub(
+        r'src="/static/app\.js(?:\?v=[0-9a-f]{8})?"',
+        f'src="/static/app.js?v={js_hash}"',
+        stamped,
+    )
+    return html_path, stamped.encode("utf-8"), {"shop/styles.css": css_hash, "shop/app.js": js_hash}
+
+
+def _validate_shop_csp() -> None:
+    _render_shop_html()
 
 
 def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
@@ -126,20 +144,28 @@ def _render_outputs() -> tuple[dict[str, bytes], dict[str, str]]:
 
 def build() -> dict[str, str]:
     outputs, manifest = _render_outputs()
+    shop_html_path, shop_html_bytes, shop_manifest = _render_shop_html()
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     for name, content in outputs.items():
         (STATIC_DIR / name).write_bytes(content)
+    if shop_html_path is not None and shop_html_bytes is not None:
+        shop_html_path.write_bytes(shop_html_bytes)
+        manifest.update(shop_manifest)
     print(f"Built static/ bundle: {', '.join(f'{k}={v}' for k, v in manifest.items())}")
     return manifest
 
 
 def check() -> int:
     outputs, _ = _render_outputs()
+    shop_html_path, shop_html_bytes, _ = _render_shop_html()
     mismatches: list[str] = []
     for name, content in outputs.items():
         path = STATIC_DIR / name
         if not path.exists() or _read_lf_bytes(path) != content:
             mismatches.append(name)
+    if shop_html_path is not None and shop_html_bytes is not None:
+        if _read_lf_bytes(shop_html_path) != shop_html_bytes:
+            mismatches.append("shop/web/index.html")
     if mismatches:
         print(f"Bundle check FAILED — out of sync: {', '.join(mismatches)}", file=sys.stderr)
         return 1

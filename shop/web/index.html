@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BazaarAI · Synthetic Shopping Assistant (ToolClash Demo)</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <title>BazaarAI · Interactive Shopping Assistant (ToolClash Demo)</title>
+  <link rel="stylesheet" href="/static/styles.css?v=431da220">
 </head>
 <body>
   <header class="shop-header">
@@ -13,7 +13,7 @@
         <span class="brand-mark" aria-hidden="true">₹</span>
         <div>
           <div class="brand-title">BazaarAI</div>
-          <div class="brand-sub">Synthetic Shopping Assistant · No real payments</div>
+          <div class="brand-sub">Isolated Sandbox Store · No real payments</div>
         </div>
       </div>
 
@@ -25,26 +25,43 @@
 
       <div class="header-right">
         <div class="cart-chip" id="cart-chip" aria-live="polite">Cart: 0 · ₹0</div>
-        <button type="button" class="btn btn-outline btn-sm" id="reset-btn">Reset demo</button>
+        <button type="button" class="btn btn-outline btn-sm" id="reset-btn">Reset cart &amp; chat</button>
         <a class="btn btn-outline btn-sm" id="toolclash-home-link" href="https://toolclash-qloa43tc7a-el.a.run.app" target="_blank" rel="noopener noreferrer">Open ToolClash ↗</a>
       </div>
     </div>
   </header>
 
   <main class="wrap main-grid">
-    <!-- Banner for active version behavior -->
+    <!-- Live 4-Node Execution Pipeline Strip -->
     <section class="version-banner v2" id="version-banner" aria-live="polite">
-      <strong id="version-banner-title">V2 · Canary handler active</strong>
-      <span id="version-banner-desc">Same JSON schema as V1 (synthetic demo sandbox). Send a price-only prompt to test actual behavior.</span>
+      <div class="pipeline-nodes" aria-label="Live tool-call routing pipeline">
+        <span class="pipe-node">1 · Shopper Prompt</span>
+        <span class="pipe-arrow" aria-hidden="true">→</span>
+        <span class="pipe-node">2 · AI Caller (V1 Schema)</span>
+        <span class="pipe-arrow" aria-hidden="true">→</span>
+        <span class="pipe-node pipe-node-ok">3 · JSON Valid ✓</span>
+        <span class="pipe-arrow" aria-hidden="true">→</span>
+        <span class="pipe-node pipe-node-target" id="pipe-handler-pill">4 · Handler V2 Canary</span>
+      </div>
+      <div class="banner-copy">
+        <strong id="version-banner-title">V2 · Canary handler active</strong>
+        <span id="version-banner-desc">Same JSON schema as V1 — ask for a price check to watch how V2 handles the call.</span>
+      </div>
     </section>
 
-    <!-- Left column: INR Product Catalog -->
-    <section class="catalog-col" aria-label="Synthetic product catalog">
+    <!-- Left column: Illustrated INR Product Catalog -->
+    <section class="catalog-col" aria-label="Product catalog">
       <div class="section-head">
-        <h1>Synthetic Store Catalog</h1>
-        <p>Isolated per-browser session cart. INR prices are simulated.</p>
+        <div class="store-eyebrow">Indian Rupee Catalog · Per-Session Cart State</div>
+        <h1>Featured Gear &amp; Desk Essentials</h1>
+        <p>Ask the Gemini assistant for any item's price, or add items directly to test cart state.</p>
       </div>
-      <div class="product-grid" id="product-grid"></div>
+      <div class="product-grid" id="product-grid">
+        <div class="product-card product-skeleton" aria-hidden="true"></div>
+        <div class="product-card product-skeleton" aria-hidden="true"></div>
+        <div class="product-card product-skeleton" aria-hidden="true"></div>
+        <div class="product-card product-skeleton" aria-hidden="true"></div>
+      </div>
     </section>
 
     <!-- Right column: Session Cart + Gemini Assistant + Execution Evidence -->
@@ -52,10 +69,10 @@
       <section class="card cart-card">
         <div class="card-head">
           <h2>Your Session Cart</h2>
-          <span class="mono muted" id="cart-subtotal-label">₹0</span>
+          <span class="mono cart-total-val" id="cart-subtotal-label">₹0</span>
         </div>
         <div id="cart-items" class="cart-items" aria-live="polite">
-          <p class="muted">Cart is empty. Ask the assistant to quote a price or add an item.</p>
+          <p class="muted">Your cart is empty. Try asking for a price check below — watch whether your cart stays untouched.</p>
         </div>
       </section>
 
@@ -68,7 +85,7 @@
         <div id="alert-box" class="alert-box hidden" role="alert"></div>
 
         <div id="chat-log" class="chat-log" aria-live="polite">
-          <p class="muted">Ask in English, Telugu, or Hindi. Caller always emits V1 proposals while the handler runs the selected version above.</p>
+          <p class="muted">Ask for any item's price in English, Telugu, or Hindi — then compare how V1, V2, and V3 handle the exact same AI tool call.</p>
         </div>
 
         <div class="quick-prompts" aria-label="Quick prompts">
@@ -82,12 +99,13 @@
           <label for="chat-input" class="sr-only">Message for shopping assistant</label>
           <input type="text" id="chat-input" class="chat-input" maxlength="1000" placeholder="e.g., Just check the price of SKU-101 without adding it…" autocomplete="off">
           <button type="submit" class="btn btn-primary" id="chat-send-btn">Send</button>
+          <button type="button" class="btn btn-outline btn-cancel hidden" id="chat-cancel-btn">Cancel</button>
         </form>
 
         <div class="handoff-row">
           <button type="button" class="btn btn-analyze" id="analyze-btn" disabled>Analyze in ToolClash →</button>
-          <button type="button" class="btn btn-outline btn-sm" id="replay-versions-btn" disabled>Replay captured call on V1 · V2 · V3 (0 model calls)</button>
-          <span class="muted small" id="handoff-status">Run a prompt to capture live tool-call evidence.</span>
+          <button type="button" class="btn btn-outline btn-sm" id="replay-versions-btn" disabled>Compare on V1 · V2 · V3 (0 calls)</button>
+          <span class="muted small handoff-note" id="handoff-status">Run a prompt to capture live tool-call evidence.</span>
         </div>
 
         <section id="replay-panel" class="replay-panel hidden" aria-label="Deterministic handler replay across V1, V2, and V3" aria-live="polite">
@@ -122,10 +140,10 @@
   </main>
 
   <footer class="wrap shop-footer">
-    <span>BazaarAI · Synthetic demo store powered by Gemini Interactions API (<code>store=false</code>) · Never executes real payments.</span>
+    <span>BazaarAI · Powered by Gemini Interactions API (<code>store=false</code>) · Isolated demo store</span>
     <span class="mono muted" id="footer-rev">local-shop</span>
   </footer>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=34d495c7"></script>
 </body>
 </html>

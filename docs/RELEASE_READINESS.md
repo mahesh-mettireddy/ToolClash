@@ -10,8 +10,8 @@
 | Check | Result |
 | --- | --- |
 | Python `unittest` suite | **`95/95 PASS`** (`test_engine_deep.py` 23, `test_reliability.py` 8, `test_shop_and_handoff.py` 8, `test_deep_regressions.py` 13, `test_platform_extensions.py` 12, `test_toolclash.py` 16, `test_toolclash_review.py` 10, `test_sms_check.py` 3, `test_replay_bridge.py` 2) |
-| Node JS test suite | **`27/27 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16) |
-| Syntax & Strict-CSP Bundle | `bundle.py --check` OK (`6` files + `shop/web/*` CSP scan); `node --check` exit `0` across all 4 JS files |
+| Node JS test suite | **`28/28 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 17) |
+| Syntax & Strict-CSP Bundle | `bundle.py --check` OK (`6` files + `shop/web/index.html` SHA-256 stamp & CSP scan); `node --check` exit `0` across all 4 JS files |
 | Standalone SMS reference | **`3/3 PASS`** (`examples/sms/check_sms.py`) |
 | CLI Release Gate | `--pair AC` exit `0` (`PASS_TESTED`), `--pair AB` exit `2` (`HOLD`) |
 | Responsive Viewport Audit | **`12/12 PASS`** across `1440×900`, `1366×768`, `1280×720`, `768×1024`, `390×844`, `360×800` (zero overlap, clipping, overflow, or micro-scrollbars) |
@@ -25,8 +25,8 @@
 | 4 | Gemini integration | 8.5/10 | Stateless Interactions v1, blind stripping, retries |
 | 5 | Deterministic correctness | 8.8/10 | Single engine, recursive + `$ref` keyword guard |
 | 6 | Engineering architecture | 8.0/10 | Clean boundaries; split monoliths as future work |
-| 7 | UI/UX quality | 8.0/10 | 12/12 viewports clean; minor polish logged |
-| 8 | Demonstration clarity | 8.2/10 | End-to-end drift → handoff → pin → V3 flow |
+| 7 | UI/UX quality | 8.8/10 | Interactive dual-conduit packet simulator (`21+/24` GSD UI audit, `0` blockers) |
+| 8 | Demonstration clarity | 8.8/10 | 5-second visual Schema Gate + 4-node shop pipeline + 0-call pinning shield |
 | 9 | Reliability | 8.2/10 | Per-session locks, Firestore 503 handling |
 | 10 | Test coverage | 7.6/10 | Strong API/engine tests; add DOM E2E later |
 | 11 | Cloud deployment | 8.2/10 | Least-privilege SA, Secrets, immutable digests |
@@ -34,7 +34,7 @@
 | 13 | GitHub presentation | 7.8/10 | Add root `LICENSE`, `SECURITY.md`, badges later |
 | 14 | FDE interview value | 9.0/10 | Strong real-world trade-offs & live proof |
 | 15 | Hackathon readiness | 8.0/10 | Pending manual Demo Video URL & submission |
-| **Total** | **Mean** | **8.31/10** | **`124.6 / 150`** |
+| **Total** | **Mean** | **8.40/10** | **`126.0 / 150`** |
 
 ## Key Limitations & Disclosures
 - BazaarAI `V2 · Drifted Canary` is a deliberately incompatible synthetic shopping handler (zero real payments/orders/external actions).

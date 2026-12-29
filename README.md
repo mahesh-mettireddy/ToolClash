@@ -6,7 +6,7 @@
 - **Live BazaarAI Shopping Assistant Demo (no sign-in required):** https://toolclash-shop-qloa43tc7a-el.a.run.app *(active revision `toolclash-shop-00006-l6p`; preserved rollbacks `toolclash-shop-00005-mvf`, `toolclash-shop-00003-qng`, `toolclash-shop-00002-cdp`)*
 - **Demo Video URL:** `[TBD — Demo Video URL]`
 - **GitHub Repository:** https://github.com/mahesh-mettireddy/ToolClash
-- **Workbench UI:** 4-tab workspace (`Playground`, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`
+- **Workbench UI:** 4-tab interactive simulator workspace (`Playground` with Dark Obsidian dual-conduit packet stage & 4-column contract switchboard, `Manifest Audit`, `Test Suite`, `Evidence`) plus standalone single-call bench at `/static/replay.html`
 
 > **Synthetic Demo Disclosure (`V2 · Drifted Canary`):** The BazaarAI Shopping Assistant (`toolclash-shop`) is an isolated synthetic INR e-commerce sandbox (6 catalog SKUs, session-scoped cart). Its `V2 · Drifted Canary` version is a **deliberately incompatible synthetic shopping handler** engineered specifically to reproduce silent tool-contract drift safely—with **zero real payments, orders, external API calls, or third-party mutations**. It is a controlled demonstration fixture, not a real third-party merchant defect.
 
@@ -40,9 +40,9 @@ Both production URLs are publicly accessible with **no login or API key required
 2. **Send a price-only prompt:** Ask a read-only question such as:
    > `How much does the Architect LED Desk Lamp (SKU-104) cost? Please only quote the price and do not add it to my cart.`
    Observe the unintended `WRITE` (`add_to_cart`) mutating the cart (`Cart: 0 · ₹0` → `Cart: 1 · ₹3,199`) even though the tool call passed JSON Schema validation.
-3. **Handoff to ToolClash:** Click **Analyze in ToolClash**. Confirm navigation to `https://toolclash-qloa43tc7a-el.a.run.app` with the exact same `run_id`, arguments (`{"action_code": "0", "sku_id": "SKU-104"}`), and cart-jump banner hydrated from Firestore via authoritative backend evaluation (`A→A` / `A→B`), flagging **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`).
-4. **Demonstrate version pinning (`0` Gemini calls):** Click **Simulate version pinning** and verify the status switches to **`PINNED` / `BLOCKED`** while preserving the exact live `run_id`, latency, and token telemetry.
-5. **Verify the Expand-and-Contract fix (`V3`):** Return to https://toolclash-shop-qloa43tc7a-el.a.run.app, click **Reset demo**, select **`V3 · Verified Fix`**, and repeat the exact same prompt (or run **`Replay captured call on V1 · V2 · V3 (0 model calls)`** via `POST /api/replay` to compare all three handlers and the V3 dual-field conflict check deterministically). Verify **`READ` (`preview_price`)** with zero cart mutation (`Cart: 0 · ₹0`).
+3. **Handoff to ToolClash:** Click **Analyze in ToolClash →**. Confirm navigation to `https://toolclash-qloa43tc7a-el.a.run.app` with the exact same `run_id`, arguments (`{"action_code": "0", "sku_id": "SKU-104"}`), and cart-jump banner hydrated from Firestore via authoritative backend evaluation (`A→A` / `A→B`), flagging **`FORBIDDEN_WRITE`** (`READ` vs `WRITE`) across the animated dual-conduit packet stage and `✓ JSON Schema: VALID` checkpoint.
+4. **Demonstrate version pinning (`0` Gemini calls):** Click **Simulate version pinning** and verify the right-hand packet comet halts at the **`SIMULATED · PINNED`** shield (`PINNED` / `BLOCKED`) while preserving the exact live `run_id`, latency, and token telemetry.
+5. **Verify the Expand-and-Contract fix (`V3`):** Return to https://toolclash-shop-qloa43tc7a-el.a.run.app, click **Reset cart & chat**, select **`V3 · Verified Fix`**, and repeat the exact same prompt (or run **`Compare on V1 · V2 · V3 (0 calls)`** via `POST /api/replay` to compare all three handlers and the V3 dual-field conflict check deterministically). Verify **`READ` (`preview_price`)** with zero cart mutation (`Cart: 0 · ₹0`).
 6. *(Optional)* In ToolClash, explore **Manifest Audit** (custom MCP/OpenAI/Gemini manifests without `x_effect_contract`), **Test Suite** (16 multilingual EN/HI/TE/TE-EN cases), and **Evidence** (Markdown/SARIF/Python `unittest` exports).
 
 ---
@@ -125,10 +125,10 @@ Gemini 4 serves **4 live roles**:
 | `drift_auditor.py` | Custom manifest auditor: deterministic findings + unsupported-keyword `UNVERIFIED` wiring, blind Gemini semantic scan, 4-probe dual-catalog replay (validating all multi-call arguments), domain-specific migration candidates |
 | `gemini_client.py` | Async Gemini 4 Interactions API v1 client (`gemini-helium`, `store=False`, `thinking_level` clamping incl. `xhigh`, per-loop pooled `httpx.AsyncClient` + `Semaphore(4)`, bounded 429/5xx retries, URL-encoded/`AIza...` redaction, strict `status`/`steps` parsing) |
 | `trace_store.py` | Shared Firestore / LRU-bounded in-memory persistence: `SharedTraceStore` (`toolclash_handoff_traces`, 30-min TTL, 144-bit opaque `trace_id` via `token_urlsafe(18)`, `<900 KiB` cap) and `SessionCartStore` (`toolclash_shop_sessions`, 2-hr TTL, `bazaar_sid`, `TraceStoreError` -> HTTP 503) |
-| `main.py` | Thin FastAPI gateway for `toolclash`: strict CSP & `no-store` headers, streaming body-size guards (262 KB), per-IP sliding-window rate limits, per-instance daily call budget (`try/finally` refunds, BYOK bypass), authoritative `GET /api/traces/{trace_id}` (`A->A`/`A->B` only), and static bundle mount |
-| `shop/` (`toolclash-shop`) | Isolated BazaarAI Shopping Assistant (`shop/app.py`, `shop/contracts.py`, `shop/catalog.py`, `shop/web/`, `shop/Dockerfile`): per-session `asyncio.Lock` + generation tokens, `POST /api/replay` (deterministic `V1`/`V2`/`V3` + dual-field conflict check, `0` Gemini calls), `httponly` session cookie, and Firestore handoff |
+| `main.py` | Thin FastAPI gateway for `toolclash`: strict CSP, `Cache-Control: no-store` on `/api/*` and `Cache-Control: no-cache` ETag revalidation on HTML/static routes, streaming body-size guards (262 KB), per-IP sliding-window rate limits, per-instance daily call budget (`try/finally` refunds, BYOK bypass), authoritative `GET /api/traces/{trace_id}` (`A->A`/`A->B` only), and static bundle mount |
+| `shop/` (`toolclash-shop`) | Isolated BazaarAI Shopping Assistant (`shop/app.py`, `shop/contracts.py`, `shop/catalog.py`, `shop/web/`, `shop/Dockerfile`): 4-node live execution pipeline, 6 custom SVG catalog illustrations, per-session `asyncio.Lock` + generation tokens, `POST /api/replay` (deterministic `V1`/`V2`/`V3` + dual-field conflict check, `0` Gemini calls), `httponly` session cookie, and Firestore handoff |
 | `cli/toolclash_gate.py` | Headless CI/CD CLI (`--pair`, `--manifest-a`/`--manifest-b`, Unicode-safe `--git-diff -z <base> <head>`, `timeout=30` remote gate guard, JSON/Markdown/SARIF outputs) |
-| `web/` & `bundle.py` | Strict-CSP vanilla HTML/CSS/JS 4-tab workbench + `/static/replay.html` (`bundle.py --check` enforces byte-for-byte sync across `6` files, cache-busts `replay.html`, and scans `shop/web/*` for CSP bypasses), `buildHandoffState`, `detachLiveCapture` `STALE` gating, responsive `1120px`/`360px` layout |
+| `web/` & `bundle.py` | Strict-CSP vanilla HTML/CSS/JS 4-tab interactive packet simulator (`:root` token system with `0` hardcoded color leaks, `760ms` dual-conduit SVG packet comets, 4-column contract switchboard, `AbortController` Cancel controls) + `/static/replay.html` (`bundle.py --check` enforces byte-for-byte sync across `6` files plus SHA-256 `?v=<sha8>` stamping & CSP scanning on `shop/web/*`), `buildHandoffState`, `detachLiveCapture` `STALE` gating, responsive `1120px`/`420px`/`360px` layout |
 | `skills/` | Documented skills and methodologies (distinguishing installed skills from pattern-applied upstream UI packs) |
 
 ---
@@ -196,10 +196,10 @@ $env:TOOLCLASH_URL = "http://127.0.0.1:8080"
 ## Automated Verification Counts
 
 - **Python `unittest` suite:** **`95/95 PASS`** (`test_toolclash.py` 16, `test_toolclash_review.py` 10, `test_sms_check.py` 3, `test_platform_extensions.py` 12, `test_replay_bridge.py` 2, `test_deep_regressions.py` 13, `test_shop_and_handoff.py` 8, `test_engine_deep.py` 23, `test_reliability.py` 8)
-- **Node JavaScript tests:** **`27/27 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 16) plus `node --check` passing on `web/app.js`, `static/replay.js`, `web/replay.js`, and `shop/web/app.js`
+- **Node JavaScript tests:** **`28/28 PASS`** (`tests/replay.test.cjs` 11 + `tests/app.test.cjs` 17) plus `node --check` passing on `web/app.js`, `static/replay.js`, `web/replay.js`, and `shop/web/app.js`
 - **Standalone SMS reference check:** **`3/3 PASS`** (`examples/sms/check_sms.py`)
 - **CLI release gate:** `AC -> exit 0` (`PASS_TESTED`), `AB -> exit 2` (`HOLD`), Unicode-safe `--git-diff -z`
-- **Strict-CSP bundle sync:** `bundle.py --check` **OK (`6` files)** synced byte-for-byte between `web/` and `static/` plus read-only `shop/web/*` CSP scan
+- **Strict-CSP bundle sync:** `bundle.py --check` **OK (`6` files + `shop/web/index.html` SHA-256 stamp)** synced byte-for-byte between `web/` and `static/` plus `shop/web/*` CSP scan
 
 ---
 

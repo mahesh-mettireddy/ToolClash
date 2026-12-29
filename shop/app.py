@@ -371,6 +371,8 @@ def create_shop_app(
         resp.headers["Content-Security-Policy"] = STRICT_CSP
         if request.url.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif "Cache-Control" not in resp.headers:
+            resp.headers["Cache-Control"] = "no-cache"
         return resp
 
     def _resolve_session_id(request: Request, body_sid: str | None, response: Response) -> str:
@@ -673,6 +675,7 @@ def create_shop_app(
                     "user": payload.message,
                     "assistant": assistant_reply,
                     "handler_version": version,
+                    "expected_effect": expected_effect,
                     "observed_effect": observed_effect,
                     "observed_operation": observed_operation,
                     "unexpected_mutation": unexpected_mutation,

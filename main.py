@@ -559,6 +559,8 @@ def create_app(
             response.headers["Content-Security-Policy"] = STRICT_CSP
         if request.url.path.startswith("/api/traces/") or request.url.path in ("/api/health", "/healthz"):
             response.headers["Cache-Control"] = "no-store"
+        elif "Cache-Control" not in response.headers:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     def _enforce_rate_limit(request: Request, bucket: str, limit: int) -> None:
