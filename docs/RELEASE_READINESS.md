@@ -1,10 +1,10 @@
 # ToolClash Release Readiness Report
 
 **Verdict:** **GO** (production deployed & verified; demo video URL pending manual recording before Kaggle submission)  
-**Verified Date:** `2026-12-28 UTC`  
+**Verified Date:** `2026-12-29 UTC`  
 **Production Services (`asia-south1`, `min=0`, `max=2`, `1 vCPU`, `512Mi`, Secret Manager `GEMINI_API_KEY:latest`):**
-- **ToolClash Workbench:** https://toolclash-qloa43tc7a-el.a.run.app — active revision **`toolclash-00008-wum`** (`100%` traffic; rollbacks `toolclash-00006-gik`, `toolclash-00002-llz`)
-- **BazaarAI Synthetic Shop:** https://toolclash-shop-qloa43tc7a-el.a.run.app — active revision **`toolclash-shop-00006-l6p`** (`100%` traffic; rollbacks `toolclash-shop-00005-mvf`, `toolclash-shop-00003-qng`, `toolclash-shop-00002-cdp`)
+- **ToolClash Workbench:** https://toolclash-qloa43tc7a-el.a.run.app — active revision **`toolclash-00010-ziw`** (`100%` traffic; rollbacks `toolclash-00008-wum`, `toolclash-00006-gik`, `toolclash-00002-llz`)
+- **BazaarAI Synthetic Shop:** https://toolclash-shop-qloa43tc7a-el.a.run.app — active revision **`toolclash-shop-00008-gox`** (`100%` traffic; rollbacks `toolclash-shop-00006-l6p`, `toolclash-shop-00005-mvf`, `toolclash-shop-00003-qng`)
 
 ## Automated Verification Summary
 | Check | Result |
@@ -46,6 +46,6 @@
 
 ## Rollback Commands
 ```powershell
-gcloud run services update-traffic toolclash --to-revisions=toolclash-00006-gik=100 --project toolclash --region asia-south1
-gcloud run services update-traffic toolclash-shop --to-revisions=toolclash-shop-00005-mvf=100 --project toolclash --region asia-south1
+gcloud run services update-traffic toolclash --to-revisions=toolclash-00008-wum=100 --project toolclash --region asia-south1
+gcloud run services update-traffic toolclash-shop --to-revisions=toolclash-shop-00006-l6p=100 --project toolclash --region asia-south1
 ```
